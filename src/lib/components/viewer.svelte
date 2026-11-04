@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy } from "svelte";
+  import { onMount, onDestroy, untrack } from "svelte";
   import * as THREE from "three";
   import * as ThreeGLTFLoader from "three/examples/jsm/loaders/GLTFLoader.js";
   import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
@@ -54,13 +54,16 @@
   $effect(() => {
     const book = currentBook.value;
     if (book) {
-      showBuyGuideModal = false;
-      ClickBookListFromModal(book);
+      untrack(() => {
+        showBuyGuideModal = false;
+        ClickBookListFromModal(book);
+      });
     }
   });
 
   onMount(() => {
     TransferAct["OpenBookList"] = OpenBookList;
+    TransferAct["InvalidateBookCache"] = InvalidateBookCache;
     requestAnimationFrame(() => {
       const targetDiv = document.getElementById("viewer");
       initThreeWithGLB(targetDiv as HTMLDivElement).then(() => {
@@ -103,18 +106,54 @@
     showBuyGuideModal = false;
     await ChooseBtn();
     currentBook.value = null;
-    clearHighResCache([], true);
   }
 
   let LastViewedBookId = $state("");
+  let LastLoadedAsPreview = false;
+  let cacheInvalidatedBooks = new Set<string>();
+
+  /** 구매 완료 등으로 도서 권한이 변경되었을 때 캐시 무효화 */
+  async function InvalidateBookCache(bookId?: string) {
+    if (!bookId) return;
+    cacheInvalidatedBooks.add(bookId);
+    try {
+      await indexed.removeEncryptedBook(`${bookId}_preview`);
+      await indexed.removeEncryptedBook(bookId);
+    } catch (e) {
+      console.warn("도서 캐시 삭제 실패:", e);
+    }
+  }
 
   // src/lib/components/viewer.svelte 내 수정
 
   /** 모달에서 책 정보를 클릭함 (비동기 순서 완벽 보장) */
   async function ClickBookListFromModal(info: BookInfo) {
-    if (LastViewedBookId == info.id) return;
+    const currentPreviewState = Boolean(isPreviewMode.value);
+    const isSameBook = LastViewedBookId == info.id;
+    const isCacheInvalidated = cacheInvalidatedBooks.has(info.id);
+
+    if (
+      isSameBook &&
+      !isCacheInvalidated &&
+      LastLoadedAsPreview === currentPreviewState
+    ) {
+      return;
+    }
+
     LastViewedBookId = info.id;
+    LastLoadedAsPreview = currentPreviewState;
+    cacheInvalidatedBooks.delete(info.id);
     CurrentBookInfo = info;
+
+    // 🌟 같은 책을 미리보기 후 방금 구매하여 다시 여는 경우:
+    // 3D 책 오브젝트(AllPages)를 닫거나 파괴하지 않고 정식 도서 데이터 및 5페이지 이후 텍스처만 즉시 재로드
+    if (isSameBook && AllPages.length > 0) {
+      await LoadEpubSecurely(info, {
+        reuseExistingPages: true,
+        forceReloadCache: isCacheInvalidated,
+      });
+      return;
+    }
 
     // 🌟 1. 기존에 열려 있는 책이 있을 때만 닫기 애니메이션을 수행하고, '반드시' 완료를 대기
     if (AllPages.length > 0) {
@@ -141,7 +180,7 @@
 
     // 🌟 2. 이전 책 정리가 완전히 끝난 후 안전하게 새 책 로드
     clearHighResCache([], true);
-    await LoadEpubSecurely(info);
+    await LoadEpubSecurely(info, { forceReloadCache: isCacheInvalidated });
   }
 
   async function initThreeWithGLB(container: HTMLDivElement) {
@@ -389,7 +428,7 @@
 
     const animate = () => {
       clock.update();
-      const delta = clock.getDelta();
+      const delta = Math.min(clock.getDelta(), 0.05);
 
       updateBloom(delta);
       updateParticles?.();
@@ -608,20 +647,28 @@
   function animateFOV(camera: any, targetFov: number, duration = 1000) {
     if (!camera) return;
     cancelAnimationFrame(camera._fovRAF);
+    cancelAnimationFrame(cameraResetRAF);
+
+    zoomScale = 1.0;
+    panOffset.x = 0;
+    panOffset.y = 0;
 
     const startFov = camera.fov;
+    const startPos = camera.position.clone();
     const startTime = performance.now();
 
     const update = (now: number) => {
       const t = Math.min((now - startTime) / duration, 1);
       const eased = easeInOutSine(t);
       camera.fov = startFov + (targetFov - startFov) * eased;
+      camera.position.lerpVectors(startPos, baseCameraPos, eased);
       camera.updateProjectionMatrix();
 
       if (t < 1) {
         camera._fovRAF = requestAnimationFrame(update);
       } else {
         camera.fov = targetFov;
+        camera.position.copy(baseCameraPos);
         camera.updateProjectionMatrix();
         camera._fovRAF = null;
       }
@@ -1056,11 +1103,6 @@
   }
 
   function idle_zoom_act() {
-    zoomScale = 1.0;
-    panOffset = { x: 0, y: 0 };
-    if (threeContext?.camera) {
-      threeContext.camera.position.copy(baseCameraPos);
-    }
     animateFOV(threeContext.camera, calcFitFOV());
     if (AllPages[0].video) {
       const cover = AllPages[0].page.getObjectByName("Plane");
@@ -1084,31 +1126,72 @@
   }
 
   function MakeThumbnailPageCurrent() {
-    const current = CurrentViewPage - 1;
-    if (current > 0) {
+    const viewPage = CurrentViewPage;
+    const delayMs = Math.max(0, viewPage) * 70 + 1000;
+    if (viewPage > 0) {
       setTimeout(() => {
-        if (!singlePageForm)
-          LoadCurrentThumbnail(AllPages[current].page, current * 2, {
-            isEmission: true,
-            isFront: false,
-            isOriginal: false,
-          });
-        LoadCurrentThumbnail(AllPages[current + 1]?.page, current * 2 + 1, {
-          isEmission: true,
-          isFront: true,
-          isOriginal: false,
-        });
+        const useEmission = LookCoverStatus !== "idle";
+        if (singlePageForm) {
+          if (viewPage < AllPages.length) {
+            LoadCurrentThumbnail(AllPages[viewPage]?.page, viewPage, {
+              isEmission: useEmission,
+              isFront: true,
+              isOriginal: false,
+            });
+          } else {
+            LoadCurrentThumbnail(
+              AllPages[AllPages.length - 1]?.page,
+              PagePaths.length - 1,
+              {
+                isEmission: useEmission,
+                isFront: false,
+                isOriginal: false,
+              },
+            );
+          }
+        } else {
+          const current = viewPage - 1;
+          if (viewPage === 1) {
+            LoadCurrentThumbnail(AllPages[1]?.page, 1, {
+              isEmission: useEmission,
+              isFront: true,
+              isOriginal: false,
+            });
+          } else if (viewPage < AllPages.length) {
+            LoadCurrentThumbnail(AllPages[current]?.page, current * 2, {
+              isEmission: useEmission,
+              isFront: false,
+              isOriginal: false,
+            });
+            if (viewPage < AllPages.length - 1) {
+              LoadCurrentThumbnail(AllPages[viewPage]?.page, current * 2 + 1, {
+                isEmission: useEmission,
+                isFront: true,
+                isOriginal: false,
+              });
+            }
+          } else {
+            LoadCurrentThumbnail(
+              AllPages[AllPages.length - 1]?.page,
+              PagePaths.length - 1,
+              {
+                isEmission: useEmission,
+                isFront: false,
+                isOriginal: false,
+              },
+            );
+          }
+        }
+        clearHighResCache(getCurrentActiveHighResIndices());
+      }, delayMs);
+    } else {
+      setTimeout(() => {
         clearHighResCache(getCurrentActiveHighResIndices());
       }, 1000);
     }
   }
 
   function back_cover_act() {
-    zoomScale = 1.0;
-    panOffset = { x: 0, y: 0 };
-    if (threeContext?.camera) {
-      threeContext.camera.position.copy(baseCameraPos);
-    }
     animateFOV(threeContext.camera, calcFitFOV());
     playAnimation(EmptyPageObj, "lookCoverBack", {
       reverse: true,
@@ -1142,9 +1225,6 @@
     if (isDrawingMode) {
       exitDrawingModeAndSave();
     }
-    if (zoomScale > 1.001 || panOffset.x !== 0 || panOffset.y !== 0) {
-      resetCameraView(false);
-    }
     targetBloom = 0;
     isCoverAnimPlaying = true;
     switch (LookCoverStatus) {
@@ -1173,6 +1253,7 @@
             });
             LookCoverStatus = "back";
           } else {
+            animateFOV(threeContext.camera, calcFitFOV());
             toggleMove(
               threeContext.scene?.getObjectByName("page_center"),
               false,
@@ -1254,9 +1335,6 @@
     if (isCoverAnimPlaying || isRunPageAnimating) return;
     if (isDrawingMode) {
       await exitDrawingModeAndSave();
-    }
-    if (zoomScale > 1.001 || panOffset.x !== 0 || panOffset.y !== 0) {
-      resetCameraView(false);
     }
     isCoverAnimPlaying = true;
     if (LookCoverStatus == "back")
@@ -2205,9 +2283,82 @@
   }
 
   /**
+   * 🌟 이미 생성된 동일 도서의 3D 페이지 메쉬(AllPages)에 새로 로드된 도서 텍스처를 재바인딩
+   * (미리보기 후 구매 직후 열람 시 3D 책을 재생성하지 않고 5페이지 이후 텍스처를 즉시 활성화)
+   */
+  async function refreshExistingPageTextures() {
+    if (!AllPages.length || !PagePaths?.length) return;
+
+    if (!AllPages[0].video) {
+      await LoadCurrentThumbnail(AllPages[0].page, 0, {
+        isEmission: LookCoverStatus === "front" && CurrentViewPage === 0,
+        isFront: true,
+        isOriginal: true,
+      });
+    }
+
+    const pageSet = singlePageForm ? 1 : 2;
+    let meshIdx = 1;
+    for (let i = 1, j = PagePaths.length - 2; i < j; i += pageSet) {
+      const PageObj = AllPages[meshIdx]?.page;
+      if (PageObj) {
+        await LoadCurrentThumbnail(PageObj, i, { isFront: true });
+        if (!singlePageForm) {
+          await LoadCurrentThumbnail(PageObj, i + 1, { isFront: false });
+        }
+      }
+      meshIdx++;
+    }
+
+    const lastMesh = AllPages[AllPages.length - 1]?.page;
+    if (lastMesh) {
+      await LoadCurrentThumbnail(lastMesh, PagePaths.length - 1, {
+        isEmission: LookCoverStatus === "back",
+        isFront: false,
+        isOriginal: LookCoverStatus === "back",
+      });
+    }
+
+    if (LookCoverStatus === "front" && CurrentViewPage > 0) {
+      if (singlePageForm) {
+        if (CurrentViewPage < AllPages.length) {
+          await LoadCurrentThumbnail(
+            AllPages[CurrentViewPage].page,
+            CurrentViewPage,
+            { isEmission: true, isFront: true, isOriginal: true },
+          );
+        }
+      } else if (CurrentViewPage < AllPages.length) {
+        const prev = CurrentViewPage - 1;
+        if (prev > 0) {
+          await LoadCurrentThumbnail(AllPages[prev].page, prev * 2, {
+            isEmission: true,
+            isFront: false,
+            isOriginal: true,
+          });
+        }
+        if (CurrentViewPage < AllPages.length - 1) {
+          await LoadCurrentThumbnail(
+            AllPages[CurrentViewPage].page,
+            prev * 2 + 1,
+            {
+              isEmission: true,
+              isFront: true,
+              isOriginal: true,
+            },
+          );
+        }
+      }
+    }
+  }
+
+  /**
    * IndexedDB에는 암호화 버퍼만 저장하고, 메모리에서 복호화 후 128px 썸네일을 즉시 추출
    */
-  async function LoadEpubSecurely(info: BookInfo) {
+  async function LoadEpubSecurely(
+    info: BookInfo,
+    options?: { reuseExistingPages?: boolean; forceReloadCache?: boolean },
+  ) {
     const actId = "loadEpub";
     toastManager.upsertToast({ id: actId, message: "전자책 보안 검증 중..." });
 
@@ -2216,6 +2367,10 @@
     try {
       // 🌟 맛보기 모드와 정식 구매본의 캐시 키 분리 (맛보기 파일이 정식본 캐시를 덮어쓰지 않도록 방어)
       const bookCacheKey = isPreviewMode.value ? `${info.id}_preview` : info.id;
+      if (options?.forceReloadCache) {
+        await indexed.removeEncryptedBook(`${info.id}_preview`);
+        await indexed.removeEncryptedBook(info.id);
+      }
       let encrypted = await indexed.loadEncryptedBook(bookCacheKey);
 
       if (!encrypted) {
@@ -2266,9 +2421,9 @@
       await fetchBookDrawingsFromServer(info.id);
 
       // 3. 🌟 128px 초경량 썸네일을 RAM에만 생성 (디스크 저장 X, 고속 넘김 100% 지원)
-      inMemoryThumbnails.forEach((t) => t?.dispose());
+      const oldThumbnails = inMemoryThumbnails;
+      const oldBitmaps = thumbBaseBitmaps;
       inMemoryThumbnails = new Array(PagePaths.length);
-      thumbBaseBitmaps.forEach((b) => b?.close?.());
       thumbBaseBitmaps = new Array(PagePaths.length);
 
       for (let i = 0, len = PagePaths.length; i < len; i++) {
@@ -2302,8 +2457,38 @@
         }
       }
 
-      // 4. 3D 페이지 오브젝트 생성
-      await CreatePageObject({ videoCover: info.video_thumbnail });
+      // 4. 3D 페이지 오브젝트 생성 또는 기존 동일 도서 메쉬에 텍스처 재바인딩
+      const prevHighResStates = new Map(highResPageDrawStates);
+      const prevHighResTextures = new Map(highResTextures);
+      highResPageDrawStates.clear();
+      highResTextures.clear();
+
+      if (options?.reuseExistingPages && AllPages.length > 0) {
+        await refreshExistingPageTextures();
+      } else {
+        await CreatePageObject({ videoCover: info.video_thumbnail });
+      }
+      oldThumbnails.forEach((t) => {
+        if (t && !isTextureBoundToAnyMesh(t)) t.dispose();
+      });
+      oldBitmaps.forEach((b) => b?.close?.());
+      for (const state of prevHighResStates.values()) {
+        if (state.baseTexture && !isTextureBoundToAnyMesh(state.baseTexture)) {
+          state.baseTexture.dispose();
+        }
+        if (
+          state.bakedTexture &&
+          !isTextureBoundToAnyMesh(state.bakedTexture)
+        ) {
+          state.bakedTexture.dispose();
+        }
+        state.baseBitmap?.close?.();
+      }
+      for (const tex of prevHighResTextures.values()) {
+        if (tex && !isTextureBoundToAnyMesh(tex)) {
+          tex.dispose();
+        }
+      }
       isEPubLoaded = true;
     } catch (err) {
       console.error("보안 도서 로딩 실패:", err);

@@ -19,6 +19,7 @@
         clearToken,
         fetchMyBooks
     } from "$lib/services/server.svelte";
+    import { indexed } from "$lib/services/indexed.svelte";
 
     type TabType = "store" | "myBooks" | "profile";
     let activeTab = $state<TabType>("store");
@@ -110,14 +111,14 @@
     const readBook = (book: BookInfo) => {
         selectedBook = null;
         isPreviewMode.value = false;
-        currentBook.value = book;
+        currentBook.value = { ...book };
         isReadingMode.value = true;
     };
 
     const previewBook = (book: BookInfo) => {
         selectedBook = null;
         isPreviewMode.value = true;
-        currentBook.value = book;
+        currentBook.value = { ...book };
         isReadingMode.value = true;
     };
 
@@ -171,6 +172,15 @@
             const verifyData = await verifyRes.json();
             if (!verifyRes.ok) {
                 throw new Error(verifyData.error || "서버 결제 검증에 실패했습니다.");
+            }
+
+            // 🌟 구매 정보 변경 시 해당 도서의 미리보기/암호화 캐시를 즉시 초기화하여 정식 열람 시 전체 페이지 로드 보장
+            try {
+                await indexed.removeEncryptedBook(`${book.id}_preview`);
+                await indexed.removeEncryptedBook(book.id);
+                await TransferAct["InvalidateBookCache"]?.(book.id);
+            } catch (cacheErr) {
+                console.warn("도서 캐시 초기화 중 경고:", cacheErr);
             }
 
             alert(
@@ -409,7 +419,9 @@
                                         <div class="book-cover">
                                             {#if book.video_thumbnail}
                                                 <video
-                                                    src={book.video_thumbnail}
+                                                    src={getAssetUrl(
+                                                        book.video_thumbnail,
+                                                    )}
                                                     autoplay
                                                     loop
                                                     muted
@@ -418,7 +430,9 @@
                                                 ></video>
                                             {:else}
                                                 <img
-                                                    src={book.thumbnail}
+                                                    src={getAssetUrl(
+                                                        book.thumbnail,
+                                                    )}
                                                     alt={book.title}
                                                     class="cover-media"
                                                 />
