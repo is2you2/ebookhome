@@ -695,14 +695,13 @@
 
     if (zoomScale <= 1.001) {
       zoomScale = 1.0;
-      panOffset.x = 0;
-      panOffset.y = 0;
-    } else {
-      const maxPanX = baseWorldWidth * (1 - 1 / zoomScale) * 0.65;
-      const maxPanY = baseWorldHeight * (1 - 1 / zoomScale) * 0.65;
-      panOffset.x = THREE.MathUtils.clamp(panOffset.x, -maxPanX, maxPanX);
-      panOffset.y = THREE.MathUtils.clamp(panOffset.y, -maxPanY, maxPanY);
     }
+    // 기본 배율(1x)에서도 우클릭 패닝 및 그리기 모드 화면 이동이 가능하도록 최소 패닝 범위 보장
+    const panAllowance = Math.max(0.45, (1 - 1 / zoomScale) * 0.65);
+    const maxPanX = baseWorldWidth * panAllowance;
+    const maxPanY = baseWorldHeight * panAllowance;
+    panOffset.x = THREE.MathUtils.clamp(panOffset.x, -maxPanX, maxPanX);
+    panOffset.y = THREE.MathUtils.clamp(panOffset.y, -maxPanY, maxPanY);
 
     cam.fov = getZoomedFOV(zoomScale);
     cam.position
@@ -720,7 +719,7 @@
   function panCameraByPixels(dx: number, dy: number) {
     const cam = threeContext?.camera;
     const container = threeContext?.container;
-    if (!cam || !container || zoomScale <= 1.001) return;
+    if (!cam || !container || LookCoverStatus === "idle") return;
 
     const baseFovRad = THREE.MathUtils.degToRad(getBaseFOV());
     const visibleWorldHeight =
@@ -786,7 +785,7 @@
   function setupViewerGestures(domElement: HTMLElement) {
     const activePointers = new Map<
       number,
-      { x: number; y: number; startX: number; startY: number }
+      { x: number; y: number; startX: number; startY: number; button: number }
     >();
     let multiTouchUsedInSession = false;
     let initialPinchDist = 0;
@@ -806,12 +805,20 @@
       };
     };
 
+    // 우클릭 패닝 시 브라우저 기본 컨텍스트 메뉴 표시 차단
+    const onContextMenu = (e: MouseEvent) => {
+      if (!isReadingMode.value || !isEPubLoaded) return;
+      e.preventDefault();
+    };
+
     // 마우스 휠 버튼(가운데 버튼) 기본 자동 스크롤 방지 및 즉시 뷰 복구
     const onMouseDown = (e: MouseEvent) => {
       if (e.button === 1) {
         e.preventDefault();
-        if (! isReadingMode.value || !isEPubLoaded) return;
+        if (!isReadingMode.value || !isEPubLoaded) return;
         resetCameraView(true);
+      } else if (e.button === 2 && isReadingMode.value && isEPubLoaded) {
+        e.preventDefault();
       }
     };
 
@@ -835,8 +842,13 @@
         return;
       }
 
-      // 마우스는 좌클릭(button === 0)만 허용
-      if (e.pointerType === "mouse" && e.button !== 0) return;
+      // 마우스는 좌클릭(button === 0) 및 우클릭 패닝(button === 2) 허용
+      if (e.pointerType === "mouse" && e.button !== 0 && e.button !== 2) return;
+      if (e.pointerType === "mouse" && e.button === 2) {
+        e.preventDefault();
+      }
+
+      const isRightClick = e.pointerType === "mouse" && e.button === 2;
 
       domElement.setPointerCapture?.(e.pointerId);
       activePointers.set(e.pointerId, {
@@ -844,37 +856,43 @@
         y: e.clientY,
         startX: e.clientX,
         startY: e.clientY,
+        button: isRightClick ? 2 : 0,
       });
 
-    if (activeDrawingSession) {
-      commitActiveStroke(activeDrawingSession);
-      activeDrawingSession = null;
-    }
+      if (activeDrawingSession) {
+        commitActiveStroke(activeDrawingSession);
+        activeDrawingSession = null;
+      }
 
-    if (activePointers.size >= 3) {
-      multiTouchUsedInSession = true;
-      activePointers.clear();
-      resetCameraView(true);
-      return;
-    }
+      if (activePointers.size >= 3) {
+        multiTouchUsedInSession = true;
+        activePointers.clear();
+        resetCameraView(true);
+        return;
+      }
 
-    if (activePointers.size === 2) {
-      multiTouchUsedInSession = true;
-      const metrics = getTwoPointerMetrics();
-      initialPinchDist = Math.max(1, metrics.dist);
-      initialPinchZoom = zoomScale;
-      lastPinchCenter = metrics.center;
-    } else if (activePointers.size === 1) {
-      multiTouchUsedInSession = false;
-      // 🌟 그리기 모드일 때: 3D 페이지의 화면 투영 영역(0,0 ~ x,y) 내부라면 2D 그리기 레이어에 스트로크 시작
-      if (isDrawingMode && LookCoverStatus !== "idle" && !isPageTransitioning()) {
-        const hit = hitTestVisiblePage2D(e.clientX, e.clientY);
-        if (hit) {
-          startDrawingStroke2D(hit.rect, hit.u, hit.v);
+      if (activePointers.size === 2) {
+        multiTouchUsedInSession = true;
+        const metrics = getTwoPointerMetrics();
+        initialPinchDist = Math.max(1, metrics.dist);
+        initialPinchZoom = zoomScale;
+        lastPinchCenter = metrics.center;
+      } else if (activePointers.size === 1) {
+        multiTouchUsedInSession = false;
+        // 🌟 그리기 모드일 때: 좌클릭(또는 터치)만 선 그리기로 분기하고, 우클릭은 패닝 전용으로 유지
+        if (
+          !isRightClick &&
+          isDrawingMode &&
+          LookCoverStatus !== "idle" &&
+          !isPageTransitioning()
+        ) {
+          const hit = hitTestVisiblePage2D(e.clientX, e.clientY);
+          if (hit) {
+            startDrawingStroke2D(hit.rect, hit.u, hit.v);
+          }
         }
       }
-    }
-  };
+    };
 
     const onPointerMove = (e: PointerEvent) => {
       if (!activePointers.has(e.pointerId)) return;
@@ -911,8 +929,20 @@
           panCameraByPixels(centerDx, centerDy);
         }
       } else if (activePointers.size === 1 && !multiTouchUsedInSession) {
-        if (isDrawingMode && activeDrawingSession) {
-          // 🌟 그리기 모드: 3D 텍스처 업로드 없이 최상단 2D 그리기 레이어에만 즉시 커브 세그먼트 렌더링
+        const isRightDragging =
+          prev.button === 2 ||
+          (e.pointerType === "mouse" && (e.buttons & 2) !== 0);
+
+        if (isRightDragging) {
+          // 🌟 PC 우클릭 드래그: 그리기 모드 여부나 배율과 무관하게 즉시 화면 패닝 수행
+          prev.button = 2;
+          if (activeDrawingSession) {
+            commitActiveStroke(activeDrawingSession);
+            activeDrawingSession = null;
+          }
+          panCameraByPixels(dx, dy);
+        } else if (isDrawingMode && activeDrawingSession) {
+          // 🌟 그리기 모드(좌클릭/터치): 3D 텍스처 업로드 없이 최상단 2D 그리기 레이어에만 즉시 커브 세그먼트 렌더링
           const uv = clientPointToPageUV(
             e.clientX,
             e.clientY,
@@ -921,7 +951,7 @@
           if (uv) {
             appendDrawingStrokePoint2D(activeDrawingSession, uv.u, uv.v);
           }
-        } else if (zoomScale > 1.001) {
+        } else if (zoomScale > 1.001 || isDrawingMode) {
           // 🌟 스케일 조정 이후(zoomScale > 1) 또는 그리기 모드 배경 드래그 시 패닝 동작
           panCameraByPixels(dx, dy);
         }
@@ -942,9 +972,10 @@
 
       if (!ptr) return;
 
-      // 🌟 기본 스케일(1x) 상태에서 마우스 또는 1터치 pointerdown-up 쌍의 X축 이동량으로 스와이프 전환
-      // (단, 그리기 모드에서는 패닝 모드처럼 좌우 스와이프에 의한 페이지 전환이 일어나지 않음)
+      // 🌟 기본 스케일(1x) 상태에서 좌클릭(또는 1터치) pointerdown-up 쌍의 X축 이동량으로 스와이프 전환
+      // (단, 우클릭 패닝이나 그리기 모드에서는 좌우 스와이프에 의한 페이지 전환이 일어나지 않음)
       if (
+        ptr.button === 0 &&
         !isDrawingMode &&
         activePointers.size === 0 &&
         !multiTouchUsedInSession &&
@@ -1009,6 +1040,7 @@
       applyCameraZoomAndPan();
     };
 
+    domElement.addEventListener("contextmenu", onContextMenu);
     domElement.addEventListener("mousedown", onMouseDown);
     domElement.addEventListener("touchstart", onTouchStart, { passive: true });
     domElement.addEventListener("pointerdown", onPointerDown);
@@ -1089,17 +1121,17 @@
 
   function button_anim(node: any) {
     return {
-      duration: 1000,
+      duration: 450,
       easing: cubicOut,
       css: (t: number) => {
         return `
           overflow: hidden;
           opacity: ${t};
-          width: ${t * 64}px;
-          height: ${t * 64}px;
-          margin-left: ${t * 16}px;
-          border: ${t * 3}px double var(--threejs-button-border);
-          font-size: ${t * 16}px;
+          width: ${t * 74}px;
+          height: ${t * 44}px;
+          margin-left: ${t * 10}px;
+          border-width: ${t * 1.5}px;
+          font-size: ${t * 14}px;
         `;
       },
     };
@@ -3175,8 +3207,12 @@
   });
 </script>
 
+<!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   id="viewer"
+  oncontextmenu={(e) => {
+    if (isReadingMode.value && isEPubLoaded) e.preventDefault();
+  }}
   style="
         width: 100%;
         height: 100%;
@@ -3397,10 +3433,15 @@
   {/if}
 
   {#if isReadingMode.value && isEPubLoaded}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
       class="center_contents button_panel"
       style="pointer-events: auto;"
       transition:fly={{ y: 50 }}
+      onpointerdown={(e) => e.stopPropagation()}
+      onpointermove={(e) => e.stopPropagation()}
+      onpointerup={(e) => e.stopPropagation()}
+      onwheel={(e) => e.stopPropagation()}
     >
       {#if isEPubLoaded && UserViewPage === 0}
         <button
@@ -3503,7 +3544,7 @@
     justify-content: center;
     align-items: center;
     position: absolute;
-    bottom: 32px;
+    bottom: 28px;
     left: 50%;
     transform: translateX(-50%);
   }
@@ -3511,26 +3552,47 @@
   .button_panel {
     flex-direction: row;
     gap: 0px;
-    background-color: #fff8;
-    backdrop-filter: blur(2px);
-    border-radius: 16px;
-    padding: 16px 16px 16px 0px;
+    background: rgba(24, 24, 28, 0.78);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1.5px solid rgba(255, 255, 255, 0.22);
+    border-radius: 18px;
+    padding: 10px 10px 10px 0px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
   }
 
   .button_style {
     display: flex;
     justify-content: center;
     align-items: center;
-    width: 64px;
-    height: 64px;
+    width: 74px;
+    height: 44px;
     user-select: none;
-    border-radius: 8px;
-    border: 3px double var(--threejs-button-border);
-    background-color: var(--threejs-button);
-    margin-left: 16px;
+    white-space: nowrap;
+    border-radius: 12px;
+    border: 1.5px solid rgba(255, 255, 255, 0.16);
+    background: rgba(255, 255, 255, 0.08);
+    color: #ffffff;
+    margin-left: 10px;
     cursor: pointer;
     padding: 0px;
-    font-size: 16px;
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: -0.2px;
+    transition:
+      background 0.16s ease,
+      border-color 0.16s ease,
+      transform 0.1s ease,
+      box-shadow 0.16s ease;
+  }
+
+  .button_style:hover {
+    background: rgba(255, 255, 255, 0.18);
+    border-color: rgba(255, 255, 255, 0.32);
+  }
+
+  .button_style:active {
+    transform: scale(0.95);
   }
 
   /* 🌟 z-index 없는 모달 레이어 */
@@ -3607,9 +3669,10 @@
   }
 
   .draw_active_btn {
-    background-color: #0a84ff !important;
+    background: rgba(10, 132, 255, 0.35) !important;
     color: #ffffff !important;
-    border-color: #ffffff !important;
+    border-color: #0a84ff !important;
+    box-shadow: 0 0 12px rgba(10, 132, 255, 0.45);
     font-weight: 700;
   }
 
