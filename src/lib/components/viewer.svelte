@@ -1311,10 +1311,6 @@
       return;
     }
 
-    if (zoomScale > 1.001 || panOffset.x !== 0 || panOffset.y !== 0) {
-      resetCameraView(true);
-    }
-
     switch (LookCoverStatus) {
       case "idle":
         if (CurrentViewPage == 0) {
@@ -1325,6 +1321,11 @@
       case "back":
         isCoverAnimPlaying = true;
         back_cover_act();
+        break;
+      default:
+        if (zoomScale > 1.001 || panOffset.x !== 0 || panOffset.y !== 0) {
+          resetCameraView(true);
+        }
         break;
     }
     lockPageTurnCooldown(750);
@@ -2929,6 +2930,13 @@
     }
 
     if (CurrentViewPage < AllPages.length) {
+      if (
+        !force &&
+        LookCoverStatus === "front" &&
+        (zoomScale > 1.001 || panOffset.x !== 0 || panOffset.y !== 0)
+      ) {
+        resetCameraView(true);
+      }
       targetBloom = 0;
       if (singlePageForm || force) {
         const PageObj = AllPages[CurrentViewPage].page;
@@ -3085,6 +3093,13 @@
   /** 이전 페이지 보기 */
   function PrevPage(force?: boolean) {
     if (CurrentViewPage > 0) {
+      if (
+        !force &&
+        LookCoverStatus === "front" &&
+        (zoomScale > 1.001 || panOffset.x !== 0 || panOffset.y !== 0)
+      ) {
+        resetCameraView(true);
+      }
       targetBloom = 0;
       if (singlePageForm || force) {
         const prev = CurrentViewPage - 1;
@@ -3332,7 +3347,14 @@
       const PageAnim = async () => {
         if (abs_diff) {
           if (LookCoverStatus == "idle") idle_zoom_act();
-          if (LookCoverStatus == "back") back_cover_act();
+          else if (LookCoverStatus == "back") back_cover_act();
+          else if (
+            zoomScale > 1.001 ||
+            panOffset.x !== 0 ||
+            panOffset.y !== 0
+          ) {
+            resetCameraView(true);
+          }
         }
         for (let i = 0; i < abs_diff; i++) {
           if (isPositive) {
