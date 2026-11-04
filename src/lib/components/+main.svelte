@@ -11,6 +11,7 @@
     import { fade } from "svelte/transition";
     import * as PortOne from "@portone/browser-sdk/v2";
     import BookDetail from "./+BookDetail.svelte";
+    import Login from "./+login.svelte";
     import {
         getAssetUrl,
         currentUser,
@@ -121,11 +122,10 @@
     async function handleBuy(book: BookInfo) {
         if (isProcessingPayment) return;
 
-        // 1. 비로그인 유저 검증
+        // 1. 비로그인 유저 검증 -> 메인 판넬 내 서재 탭의 로그인 폼으로 자연스럽게 안내
         if (!authToken.value || !currentUser.value) {
-            if (confirm("도서를 구매하시려면 로그인이 필요합니다. 로그인 화면으로 이동하시겠습니까?")) {
-                status.value = "login";
-            }
+            alert("도서를 구매하시려면 로그인이 필요합니다. 내 서재 로그인 화면으로 이동합니다.");
+            activeTab = "myBooks";
             return;
         }
 
@@ -311,69 +311,87 @@
 
                     <!-- 내 서재 -->
                 {:else if activeTab === "myBooks"}
-                    <div class="content-header">
-                        <h2>보유 중인 도서</h2>
-                        <div class="search-bar">
-                            <input
-                                type="text"
-                                placeholder="내 서재 검색..."
-                                bind:value={searchQuery}
+                    {#if !currentUser.value}
+                        <div class="panel-login-card">
+                            <Login
+                                title="내 서재 로그인"
+                                description="구매하신 도서를 열람하고 내 서재를 확인하시려면 로그인해 주세요."
+                                onsuccess={() => loadMyBooks()}
                             />
                         </div>
-                    </div>
-
-                    {#if filteredBookList.length === 0}
-                        <div class="empty-state">
-                            <p>보유 중인 도서가 없습니다.</p>
-                            <button
-                                class="text-link-btn"
-                                onclick={() => (activeTab = "store")}
-                                >스토어에서 새로운 책 둘러보기 →</button
-                            >
-                        </div>
                     {:else}
-                        <div class="book-grid">
-                            {#each filteredBookList as book}
-                                <!-- svelte-ignore a11y_click_events_have_key_events -->
-                                <!-- svelte-ignore a11y_no_static_element_interactions -->
-                                <div
-                                    class="book-card"
-                                    onclick={() => readBook(book)}
-                                >
-                                    <div class="book-cover">
-                                        {#if book.video_thumbnail}
-                                            <video
-                                                src={book.video_thumbnail}
-                                                autoplay
-                                                loop
-                                                muted
-                                                playsinline
-                                                class="cover-media"
-                                            ></video>
-                                        {:else}
-                                            <img
-                                                src={book.thumbnail}
-                                                alt={book.title}
-                                                class="cover-media"
-                                            />
-                                        {/if}
-                                    </div>
-                                    <div class="book-info">
-                                        <h3>{book.title}</h3>
-                                        <p class="author">{book.author}</p>
-                                    </div>
-                                </div>
-                            {/each}
+                        <div class="content-header">
+                            <h2>보유 중인 도서</h2>
+                            <div class="search-bar">
+                                <input
+                                    type="text"
+                                    placeholder="내 서재 검색..."
+                                    bind:value={searchQuery}
+                                />
+                            </div>
                         </div>
+
+                        {#if filteredBookList.length === 0}
+                            <div class="empty-state">
+                                <p>보유 중인 도서가 없습니다.</p>
+                                <button
+                                    class="text-link-btn"
+                                    onclick={() => (activeTab = "store")}
+                                    >스토어에서 새로운 책 둘러보기 →</button
+                                >
+                            </div>
+                        {:else}
+                            <div class="book-grid">
+                                {#each filteredBookList as book}
+                                    <!-- svelte-ignore a11y_click_events_have_key_events -->
+                                    <!-- svelte-ignore a11y_no_static_element_interactions -->
+                                    <div
+                                        class="book-card"
+                                        onclick={() => readBook(book)}
+                                    >
+                                        <div class="book-cover">
+                                            {#if book.video_thumbnail}
+                                                <video
+                                                    src={book.video_thumbnail}
+                                                    autoplay
+                                                    loop
+                                                    muted
+                                                    playsinline
+                                                    class="cover-media"
+                                                ></video>
+                                            {:else}
+                                                <img
+                                                    src={book.thumbnail}
+                                                    alt={book.title}
+                                                    class="cover-media"
+                                                />
+                                            {/if}
+                                        </div>
+                                        <div class="book-info">
+                                            <h3>{book.title}</h3>
+                                            <p class="author">{book.author}</p>
+                                        </div>
+                                    </div>
+                                {/each}
+                            </div>
+                        {/if}
                     {/if}
 
                     <!-- 내 정보 -->
                 {:else if activeTab === "profile"}
-                    <div class="profile-container">
-                        <div class="profile-header">
-                            <div class="avatar"></div>
-                            <div class="user-info">
-                                {#if currentUser.value}
+                    {#if !currentUser.value}
+                        <div class="panel-login-card">
+                            <Login
+                                title="내 계정 로그인"
+                                description="계정 관리 및 이용을 위해 로그인해 주세요."
+                                onsuccess={() => loadMyBooks()}
+                            />
+                        </div>
+                    {:else}
+                        <div class="profile-container">
+                            <div class="profile-header">
+                                <div class="avatar"></div>
+                                <div class="user-info">
                                     <h2>{currentUser.value.email || "회원"}</h2>
                                     <p>인증 회원</p>
                                     <button
@@ -388,55 +406,46 @@
                                     >
                                         로그아웃
                                     </button>
-                                {:else}
-                                    <h2>비회원 게스트</h2>
-                                    <p>체험 모드 (로그인 후 구매 도서를 보관할 수 있습니다)</p>
-                                    <button
-                                        class="auth-action-btn login-btn"
-                                        onclick={() => (status.value = "login")}
-                                    >
-                                        로그인 / 회원가입
-                                    </button>
-                                {/if}
+                                </div>
                             </div>
-                        </div>
 
-                        <h3 class="section-title">서비스 정보</h3>
-                        <ul class="settings-list legal-list">
-                            <li>
-                                <span>사업자 정보 확인</span>
-                                <button
-                                    class="text-btn"
-                                    onclick={() => (openModal = "business")}
-                                    >보기</button
-                                >
-                            </li>
-                            <li>
-                                <span>이용약관 및 운영정책</span>
-                                <button
-                                    class="text-btn"
-                                    onclick={() => (openModal = "terms")}
-                                    >보기</button
-                                >
-                            </li>
-                            <li>
-                                <span>개인정보 처리방침</span>
-                                <button
-                                    class="text-btn"
-                                    onclick={() => (openModal = "privacy")}
-                                    >보기</button
-                                >
-                            </li>
-                            <li>
-                                <span>오픈소스 라이선스</span>
-                                <button
-                                    class="text-btn"
-                                    onclick={() => (openModal = "license")}
-                                    >보기</button
-                                >
-                            </li>
-                        </ul>
-                    </div>
+                            <h3 class="section-title">서비스 정보</h3>
+                            <ul class="settings-list legal-list">
+                                <li>
+                                    <span>사업자 정보 확인</span>
+                                    <button
+                                        class="text-btn"
+                                        onclick={() => (openModal = "business")}
+                                        >보기</button
+                                    >
+                                </li>
+                                <li>
+                                    <span>이용약관 및 운영정책</span>
+                                    <button
+                                        class="text-btn"
+                                        onclick={() => (openModal = "terms")}
+                                        >보기</button
+                                    >
+                                </li>
+                                <li>
+                                    <span>개인정보 처리방침</span>
+                                    <button
+                                        class="text-btn"
+                                        onclick={() => (openModal = "privacy")}
+                                        >보기</button
+                                    >
+                                </li>
+                                <li>
+                                    <span>오픈소스 라이선스</span>
+                                    <button
+                                        class="text-btn"
+                                        onclick={() => (openModal = "license")}
+                                        >보기</button
+                                    >
+                                </li>
+                            </ul>
+                        </div>
+                    {/if}
                 {/if}
             </section>
 
@@ -866,6 +875,15 @@
     }
     .close-btn:hover {
         opacity: 1;
+    }
+    .panel-login-card {
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        width: 100%;
+        min-height: 440px;
+        padding: 20px;
+        margin: auto;
     }
     .modal-body {
         padding: 22px;

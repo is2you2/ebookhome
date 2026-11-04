@@ -201,9 +201,9 @@
       "type": "element",
       "x": 459.1767243642551,
       "y": 520.4493720828764,
-      "name": "구매여부",
+      "name": "소장 권한 검증 미들웨어",
       "elType": "서버API미들웨어",
-      "description": "책 리스트 정보를 열람할 때 구매 여부를 검토할 수 있어야한다",
+      "description": "원본 도서 스트리밍 다운로드 요청 시 JWT 세션 및 user_books 테이블을 조회하여 소장 여부 필수 검증. 비구매자/비로그인 접근 시 즉각 403 Forbidden 반환하여 원본 도서 유출 차단",
       "order": 0
     },
     {
@@ -299,9 +299,9 @@
       "type": "element",
       "x": 250.0,
       "y": 580.0,
-      "name": "도서 EPUB 보안 스트리밍 API",
+      "name": "도서 다운로드 스트림 중계 API",
       "elType": "서버API",
-      "description": "구매자 인증 미들웨어를 거쳐 정식 EPUB(book.epub) 스트리밍 전송(GET /api/books/:id/epub). 미구매자는 5페이지 맛보기(preview.epub) 서빙 및 원본 파일 직접 정적 접근 차단",
+      "description": "실제 스토리지/CDN 주소를 완전 은닉하고 중계하는 스트림 API(GET /api/books/:id/download, /api/books/:id/preview). 소장 권한 검증 미들웨어(requireBookOwnership)와 연동하여 미구매자의 정식 원본 요청은 즉시 403 차단",
       "order": 0
     }
   ],

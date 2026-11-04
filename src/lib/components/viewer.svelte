@@ -850,18 +850,24 @@
         let downloadUrl: string;
         const headers: Record<string, string> = {};
 
-        if (isPreviewMode.value && info.preview_epub_url) {
-          downloadUrl = getAssetUrl(info.preview_epub_url);
+        if (isPreviewMode.value) {
+          // 🌟 맛보기 전용 스트림 중계 API 호출 (실제 파일 경로 완전 은닉)
+          downloadUrl = `http://localhost:3000/api/books/${info.id}/preview`;
         } else {
-          // 정식 도서: 서버의 보안 스트리밍 API 엔드포인트 호출 (소장 권한 검증)
-          downloadUrl = `http://localhost:3000/api/books/${info.id}/epub`;
+          // 🌟 정식 도서: 서버 소장 권한 검증 미들웨어를 거쳐 스트림 중계 다운로드
+          downloadUrl = `http://localhost:3000/api/books/${info.id}/download`;
           if (authToken.value) {
             headers["Authorization"] = `Bearer ${authToken.value}`;
           }
         }
 
         const res = await fetch(downloadUrl, { headers });
-        if (!res.ok) throw new Error("도서 다운로드 실패");
+        if (!res.ok) {
+          if (res.status === 403) {
+            throw new Error("소장 권한이 없거나 구매가 필요한 도서입니다.");
+          }
+          throw new Error("도서 다운로드 실패");
+        }
         const rawBuffer = await res.arrayBuffer();
 
         encrypted = await encryptBuffer(rawBuffer, secretKey);

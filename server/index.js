@@ -262,6 +262,37 @@ app.get('/api/users/me', authenticateToken, (req, res) => {
 });
 
 // -------------------------------------------------------------
+// [미들웨어] 도서 소장(구매) 권한 필수 검증 미들웨어
+// 원본 도서 요청 시 구매 여부를 검증하여 미구매자의 원본 접근을 즉시 차단
+// -------------------------------------------------------------
+function requireBookOwnership(req, res, next) {
+    const authHeader = req.headers['authorization'];
+    const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
+    if (!token) {
+        return res.status(401).json({ error: '로그인이 필요한 요청입니다.' });
+    }
+
+    const decoded = verifyToken(token);
+    if (!decoded || !decoded.id) {
+        return res.status(403).json({ error: '유효하지 않거나 만료된 세션입니다.' });
+    }
+    req.user = decoded;
+
+    const bookId = req.params.id;
+    try {
+        const owned = db.prepare('SELECT id FROM user_books WHERE user_id = ? AND book_id = ?').get(req.user.id, bookId);
+        if (!owned) {
+            return res.status(403).json({
+                error: '해당 도서를 소장하고 있지 않아 원본 도서를 다운로드할 수 없습니다.'
+            });
+        }
+        next();
+    } catch (err) {
+        res.status(500).json({ error: '소장 권한 검증 중 데이터베이스 오류가 발생했습니다.' });
+    }
+}
+
+// -------------------------------------------------------------
 // [스토어 및 내 서재 도서 API]
 // -------------------------------------------------------------
 
@@ -312,41 +343,86 @@ app.get('/api/users/me/books', authenticateToken, (req, res) => {
     }
 });
 
-// 4. 원본 EPUB 안전 스트리밍 전송 (구매 여부 검증 미들웨어 적용)
-app.get('/api/books/:id/epub', optionalAuthenticateToken, (req, res) => {
+// 4. 원본 EPUB 다운로드 스트림 중계 API (소장 권한 검증 미들웨어 필수 적용)
+// CDN 또는 로컬 저장소의 실제 파일 주소를 보호하며, 미구매자의 원본 요청을 원천 차단
+app.get('/api/books/:id/download', requireBookOwnership, (req, res) => {
     const bookId = req.params.id;
     try {
-        const book = db.prepare('SELECT id, epub_url, preview_epub_url FROM books WHERE id = ?').get(bookId);
+        const book = db.prepare('SELECT id, title, epub_url FROM books WHERE id = ?').get(bookId);
         if (!book) return res.status(404).json({ error: '도서를 찾을 수 없습니다.' });
 
-        let isPurchased = false;
-        if (req.user && req.user.id) {
-            const owned = db.prepare('SELECT id FROM user_books WHERE user_id = ? AND book_id = ?').get(req.user.id, bookId);
-            if (owned) isPurchased = true;
-        }
-
-        // 구매자이면 정식 EPUB, 미구매자이면 맛보기 EPUB 파일 경로 지정
-        const targetRel = isPurchased ? book.epub_url : (book.preview_epub_url || book.epub_url);
-        const fullPath = path.join(process.cwd(), 'public', targetRel);
-
+        const fullPath = path.join(process.cwd(), 'public', book.epub_url);
         if (!fs.existsSync(fullPath)) {
-            return res.status(404).json({ error: '도서 파일이 존재하지 않습니다.' });
+            return res.status(404).json({ error: '도서 원본 파일이 서버 스토리지에 존재하지 않습니다.' });
         }
 
         const stat = fs.statSync(fullPath);
         res.writeHead(200, {
             'Content-Type': 'application/epub+zip',
             'Content-Length': stat.size,
-            'Content-Disposition': `inline; filename="${bookId}.epub"`,
-            'Cache-Control': isPurchased ? 'private, no-cache' : 'public, max-age=3600',
-            'X-Book-Purchased': isPurchased ? 'true' : 'false'
+            'Content-Disposition': `inline; filename="${encodeURIComponent(book.title)}.epub"`,
+            'Cache-Control': 'private, no-store, no-cache, must-revalidate',
+            'Pragma': 'no-cache',
+            'X-Content-Type-Options': 'nosniff',
+            'X-Stream-Source': 'protected-relay'
+        });
+
+        // 원본 주소를 은닉한 채 다운로드 스트림 중계
+        const readStream = fs.createReadStream(fullPath);
+        readStream.pipe(res);
+    } catch (err) {
+        console.error('원본 도서 다운로드 스트리밍 실패:', err);
+        res.status(500).json({ error: '도서 스트리밍 전송 실패' });
+    }
+});
+
+// 5. 맛보기(미리보기 5페이지) 전용 스트림 중계 API (비회원/비구매자 누구나 접근 가능)
+app.get('/api/books/:id/preview', (req, res) => {
+    const bookId = req.params.id;
+    try {
+        const book = db.prepare('SELECT id, title, preview_epub_url, epub_url FROM books WHERE id = ?').get(bookId);
+        if (!book) return res.status(404).json({ error: '도서를 찾을 수 없습니다.' });
+
+        // 맛보기 파일 경로 지정 (없을 경우 기본 epub)
+        const targetRel = book.preview_epub_url || book.epub_url;
+        const fullPath = path.join(process.cwd(), 'public', targetRel);
+
+        if (!fs.existsSync(fullPath)) {
+            return res.status(404).json({ error: '맛보기 도서 파일이 존재하지 않습니다.' });
+        }
+
+        const stat = fs.statSync(fullPath);
+        res.writeHead(200, {
+            'Content-Type': 'application/epub+zip',
+            'Content-Length': stat.size,
+            'Content-Disposition': `inline; filename="preview_${bookId}.epub"`,
+            'Cache-Control': 'public, max-age=86400',
+            'X-Stream-Source': 'preview-relay'
         });
 
         const readStream = fs.createReadStream(fullPath);
         readStream.pipe(res);
     } catch (err) {
-        console.error('EPUB 스트리밍 실패:', err);
-        res.status(500).json({ error: '도서 스트리밍 전송 실패' });
+        console.error('맛보기 스트리밍 실패:', err);
+        res.status(500).json({ error: '맛보기 스트리밍 전송 실패' });
+    }
+});
+
+// 6. 하위 호환용 스트리밍 라우트 (/api/books/:id/epub)
+app.get('/api/books/:id/epub', optionalAuthenticateToken, (req, res) => {
+    const bookId = req.params.id;
+    let isPurchased = false;
+    if (req.user && req.user.id) {
+        const owned = db.prepare('SELECT id FROM user_books WHERE user_id = ? AND book_id = ?').get(req.user.id, bookId);
+        if (owned) isPurchased = true;
+    }
+
+    if (isPurchased) {
+        // 구매자는 download 핸들러로 전달
+        return res.redirect(307, `/api/books/${bookId}/download`);
+    } else {
+        // 미구매자는 preview 핸들러로 전달
+        return res.redirect(307, `/api/books/${bookId}/preview`);
     }
 });
 

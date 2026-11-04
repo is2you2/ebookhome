@@ -12,9 +12,11 @@
     let {
         title = "로그인이 필요합니다",
         description = "서비스를 이용하시려면 먼저 로그인해 주세요.",
+        onsuccess,
     }: {
         title?: string;
         description?: string;
+        onsuccess?: () => void;
     } = $props();
 
     let Kakao: any;
@@ -50,6 +52,7 @@
             const result = await loginUser(email, password, SERVER_URL);
             if (result.success) {
                 status.value = "main";
+                onsuccess?.();
             } else {
                 alert(result.error);
             }
@@ -79,6 +82,7 @@
 
                         if (result.success) {
                             status.value = "main";
+                            onsuccess?.();
                         } else {
                             alert(result.error);
                         }
