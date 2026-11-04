@@ -103,7 +103,7 @@
     showBuyGuideModal = false;
     await ChooseBtn();
     currentBook.value = null;
-    clearHighResCache();
+    clearHighResCache([], true);
   }
 
   let LastViewedBookId = $state("");
@@ -140,7 +140,7 @@
     }
 
     // 🌟 2. 이전 책 정리가 완전히 끝난 후 안전하게 새 책 로드
-    clearHighResCache();
+    clearHighResCache([], true);
     await LoadEpubSecurely(info);
   }
 
@@ -263,6 +263,9 @@
         fitCameraToObject(camera, ViewPageTarget, aspect);
 
       controls?.update();
+      if (isDrawingMode) {
+        requestAnimationFrame(() => redrawOverlayCanvas());
+      }
     };
     window.onresize = resizeCameraAspect;
     resizeCameraAspect();
@@ -707,6 +710,10 @@
       .addScaledVector(camRight, panOffset.x)
       .addScaledVector(camUp, panOffset.y);
     cam.updateProjectionMatrix();
+
+    if (isDrawingMode) {
+      redrawOverlayCanvas();
+    }
   }
 
   /** 화면 픽셀 이동량(dx, dy)을 현재 시야각 및 확대율에 비례한 3D 카메라 로컬 이동으로 변환 */
@@ -744,6 +751,7 @@
       cam.position.copy(baseCameraPos);
       cam.fov = targetFov;
       cam.updateProjectionMatrix();
+      if (isDrawingMode) redrawOverlayCanvas();
       return;
     }
 
@@ -758,6 +766,7 @@
       cam.position.lerpVectors(startPos, baseCameraPos, eased);
       cam.fov = startFov + (targetFov - startFov) * eased;
       cam.updateProjectionMatrix();
+      if (isDrawingMode) redrawOverlayCanvas();
 
       if (t < 1) {
         cameraResetRAF = requestAnimationFrame(step);
@@ -765,6 +774,7 @@
         cam.position.copy(baseCameraPos);
         cam.fov = targetFov;
         cam.updateProjectionMatrix();
+        if (isDrawingMode) redrawOverlayCanvas();
         cameraResetRAF = null;
       }
     };
@@ -836,23 +846,35 @@
         startY: e.clientY,
       });
 
-      if (activePointers.size >= 3) {
-        multiTouchUsedInSession = true;
-        activePointers.clear();
-        resetCameraView(true);
-        return;
-      }
+    if (activeDrawingSession) {
+      commitActiveStroke(activeDrawingSession);
+      activeDrawingSession = null;
+    }
 
-      if (activePointers.size === 2) {
-        multiTouchUsedInSession = true;
-        const metrics = getTwoPointerMetrics();
-        initialPinchDist = Math.max(1, metrics.dist);
-        initialPinchZoom = zoomScale;
-        lastPinchCenter = metrics.center;
-      } else if (activePointers.size === 1) {
-        multiTouchUsedInSession = false;
+    if (activePointers.size >= 3) {
+      multiTouchUsedInSession = true;
+      activePointers.clear();
+      resetCameraView(true);
+      return;
+    }
+
+    if (activePointers.size === 2) {
+      multiTouchUsedInSession = true;
+      const metrics = getTwoPointerMetrics();
+      initialPinchDist = Math.max(1, metrics.dist);
+      initialPinchZoom = zoomScale;
+      lastPinchCenter = metrics.center;
+    } else if (activePointers.size === 1) {
+      multiTouchUsedInSession = false;
+      // 🌟 그리기 모드일 때: 3D 페이지의 화면 투영 영역(0,0 ~ x,y) 내부라면 2D 그리기 레이어에 스트로크 시작
+      if (isDrawingMode && LookCoverStatus !== "idle" && !isPageTransitioning()) {
+        const hit = hitTestVisiblePage2D(e.clientX, e.clientY);
+        if (hit) {
+          startDrawingStroke2D(hit.rect, hit.u, hit.v);
+        }
       }
-    };
+    }
+  };
 
     const onPointerMove = (e: PointerEvent) => {
       if (!activePointers.has(e.pointerId)) return;
@@ -865,6 +887,11 @@
       if (!isReadingMode.value || !isEPubLoaded || showBuyGuideModal) return;
 
       if (activePointers.size === 2) {
+        // 2터치 전환 시 방금 시작된 미세 점 스트로크가 있다면 취소
+        if (activeDrawingSession) {
+          cancelActiveStroke(activeDrawingSession);
+          activeDrawingSession = null;
+        }
         // 🌟 2터치 핀치 줌 & 동시 패닝
         if (LookCoverStatus === "idle" || isPageTransitioning()) return;
         const metrics = getTwoPointerMetrics();
@@ -884,8 +911,18 @@
           panCameraByPixels(centerDx, centerDy);
         }
       } else if (activePointers.size === 1 && !multiTouchUsedInSession) {
-        // 🌟 스케일 조정 이후(zoomScale > 1)에는 1터치/마우스 드래그가 패닝 모드로 동작
-        if (zoomScale > 1.001) {
+        if (isDrawingMode && activeDrawingSession) {
+          // 🌟 그리기 모드: 3D 텍스처 업로드 없이 최상단 2D 그리기 레이어에만 즉시 커브 세그먼트 렌더링
+          const uv = clientPointToPageUV(
+            e.clientX,
+            e.clientY,
+            activeDrawingSession.rect,
+          );
+          if (uv) {
+            appendDrawingStrokePoint2D(activeDrawingSession, uv.u, uv.v);
+          }
+        } else if (zoomScale > 1.001) {
+          // 🌟 스케일 조정 이후(zoomScale > 1) 또는 그리기 모드 배경 드래그 시 패닝 동작
           panCameraByPixels(dx, dy);
         }
       }
@@ -896,10 +933,19 @@
       activePointers.delete(e.pointerId);
       domElement.releasePointerCapture?.(e.pointerId);
 
+      if (activeDrawingSession && activePointers.size === 0) {
+        commitActiveStroke(activeDrawingSession);
+        activeDrawingSession = null;
+        multiTouchUsedInSession = false;
+        return;
+      }
+
       if (!ptr) return;
 
       // 🌟 기본 스케일(1x) 상태에서 마우스 또는 1터치 pointerdown-up 쌍의 X축 이동량으로 스와이프 전환
+      // (단, 그리기 모드에서는 패닝 모드처럼 좌우 스와이프에 의한 페이지 전환이 일어나지 않음)
       if (
+        !isDrawingMode &&
         activePointers.size === 0 &&
         !multiTouchUsedInSession &&
         zoomScale <= 1.001 &&
@@ -939,6 +985,10 @@
 
     const onPointerCancel = (e: PointerEvent) => {
       activePointers.delete(e.pointerId);
+      if (activeDrawingSession && activePointers.size === 0) {
+        commitActiveStroke(activeDrawingSession);
+        activeDrawingSession = null;
+      }
       if (activePointers.size === 0) {
         multiTouchUsedInSession = false;
       }
@@ -1016,6 +1066,7 @@
           isFront: true,
           isOriginal: false,
         });
+        clearHighResCache(getCurrentActiveHighResIndices());
       }, 1000);
     }
   }
@@ -1056,6 +1107,9 @@
 
   function showFrontCover() {
     if (isPageTransitioning()) return;
+    if (isDrawingMode) {
+      exitDrawingModeAndSave();
+    }
     if (zoomScale > 1.001 || panOffset.x !== 0 || panOffset.y !== 0) {
       resetCameraView(false);
     }
@@ -1116,11 +1170,14 @@
     }
   }
 
-  // 🌟 이전 버튼 및 오른쪽 스와이프 전환 핸들러 (전환 중 중복 입력 차단)
+  // 🌟 이전 버튼 및 오른쪽 스와이프 전환 핸들러 (하단 메뉴 전환 시 그리기 즉시 저장 및 종료)
   function PrevPageBtn() {
     if (isPageTransitioning()) return;
     if (LookCoverStatus === "idle" || UserViewPage <= 0) return;
 
+    if (isDrawingMode) {
+      exitDrawingModeAndSave();
+    }
     if (zoomScale > 1.001 || panOffset.x !== 0 || panOffset.y !== 0) {
       resetCameraView(true);
     }
@@ -1128,9 +1185,13 @@
     PrevPage();
   }
 
-  // 🌟 다음 버튼 및 왼쪽 스와이프 전환 핸들러: 5페이지(인덱스 4) 도달 시 다음 페이지 진행 차단 및 모달 표출
+  // 🌟 다음 버튼 및 왼쪽 스와이프 전환 핸들러 (하단 메뉴 전환 시 그리기 즉시 저장 및 종료)
   function NextPageBtn() {
     if (isPageTransitioning()) return;
+
+    if (isDrawingMode) {
+      exitDrawingModeAndSave();
+    }
 
     if (isPreviewMode.value && UserViewPage >= 4) {
       showBuyGuideModal = true;
@@ -1159,6 +1220,9 @@
 
   async function ChooseBtn() {
     if (isCoverAnimPlaying || isRunPageAnimating) return;
+    if (isDrawingMode) {
+      await exitDrawingModeAndSave();
+    }
     if (zoomScale > 1.001 || panOffset.x !== 0 || panOffset.y !== 0) {
       resetCameraView(false);
     }
@@ -1208,6 +1272,895 @@
     MakeThumbnailPageCurrent();
     closeBook();
     toggleMove(threeContext.scene?.getObjectByName("page_center"), false);
+  }
+
+  // --------------------------------------------------------------------------
+  // 🌟 [3D 아트북 따라그리기 — 2D 최상단 그리기 레이어 & 페이지 전환 직전 텍스처 베이킹]
+  // --------------------------------------------------------------------------
+  interface DrawStroke {
+    mode: "brush" | "erase";
+    color: string;
+    size: number; // 2000px 폭 기준 브러시 굵기
+    points: number[]; // 정규화 UV 평탄화 배열 [u0, v0, u1, v1, ...]
+  }
+
+  interface PageScreenRect {
+    pageIdx: number;
+    mesh: THREE.Mesh;
+    x0: number; // UV(0,0)의 화면 X 좌표 (px)
+    y0: number; // UV(0,0)의 화면 Y 좌표 (px)
+    x1: number; // UV(1,1)의 화면 X 좌표 (px)
+    y1: number; // UV(1,1)의 화면 Y 좌표 (px)
+    w: number; // x1 - x0
+    h: number; // y1 - y0
+  }
+
+  interface HighResDrawState {
+    baseBitmap: ImageBitmap;
+    baseTexture: THREE.Texture; // 그리기 모드에서 표시할 순수 원본 텍스처 (VRAM 업로드 1회)
+    bakedCanvas: HTMLCanvasElement | null; // 합성 텍스처 재사용용 캔버스
+    bakedTexture: THREE.Texture | null; // 페이지 전환 직전/평상시에만 합성된 텍스처
+  }
+
+  interface ActiveDrawingSession {
+    pageIdx: number;
+    mesh: THREE.Mesh;
+    rect: PageScreenRect;
+    stroke: DrawStroke;
+  }
+
+  let isDrawingMode = $state(false);
+  let drawingOverlayCanvas = $state<HTMLCanvasElement | null>(null);
+  let drawToolMode = $state<"brush" | "erase">("brush");
+  let drawColor = $state("#ff3b30");
+  let drawBrushSize = $state(12);
+  let isColorPickerOpen = $state(false);
+  let undoCount = $state(0);
+  let redoCount = $state(0);
+
+  const DRAW_COLOR_PRESETS = [
+    "#ff3b30",
+    "#ff9500",
+    "#ffcc00",
+    "#34c759",
+    "#0a84ff",
+    "#5856d6",
+    "#ffffff",
+    "#1c1c1e",
+  ];
+
+  let bookDrawingsMap = new Map<number, DrawStroke[]>();
+  let redoStrokesMap = new Map<number, DrawStroke[]>();
+  let undoPageHistory: number[] = [];
+  let redoPageHistory: number[] = [];
+  let dirtyDrawingPages = new Set<number>();
+  let thumbBaseBitmaps: ImageBitmap[] = [];
+  let highResPageDrawStates = new Map<number, HighResDrawState>();
+  let activeDrawingSession: ActiveDrawingSession | null = null;
+
+  const tempCornerTL = new THREE.Vector3();
+  const tempCornerBR = new THREE.Vector3();
+
+  function syncUndoRedoCounts() {
+    undoCount = undoPageHistory.length;
+    redoCount = redoPageHistory.length;
+  }
+
+  /** 서버에서 현재 도서의 페이지별 커브 스트로크 JSON 불러오기 */
+  async function fetchBookDrawingsFromServer(bookId: string) {
+    bookDrawingsMap.clear();
+    redoStrokesMap.clear();
+    undoPageHistory = [];
+    redoPageHistory = [];
+    dirtyDrawingPages.clear();
+    syncUndoRedoCounts();
+
+    try {
+      const headers: Record<string, string> = {};
+      if (authToken.value) {
+        headers["Authorization"] = `Bearer ${authToken.value}`;
+      }
+      const res = await fetch(
+        `http://localhost:3000/api/books/${encodeURIComponent(bookId)}/drawings`,
+        { headers },
+      );
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.pages && typeof data.pages === "object") {
+        for (const [k, strokes] of Object.entries(data.pages)) {
+          const idx = Number(k);
+          if (!Number.isNaN(idx) && Array.isArray(strokes)) {
+            bookDrawingsMap.set(idx, strokes as DrawStroke[]);
+          }
+        }
+      }
+    } catch (e) {
+      console.warn("그리기 JSON 로드 생략:", e);
+    }
+  }
+
+  /** 변경된 그리기 스트로크 JSON을 서버에 저장 */
+  async function saveDrawingsToServer() {
+    if (!CurrentBookInfo?.id || dirtyDrawingPages.size === 0) return;
+
+    const pagesPayload: Record<string, DrawStroke[]> = {};
+    for (const pageIdx of dirtyDrawingPages) {
+      pagesPayload[String(pageIdx)] = bookDrawingsMap.get(pageIdx) || [];
+    }
+    dirtyDrawingPages.clear();
+
+    try {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+      if (authToken.value) {
+        headers["Authorization"] = `Bearer ${authToken.value}`;
+      }
+      const res = await fetch(
+        `http://localhost:3000/api/books/${encodeURIComponent(CurrentBookInfo.id)}/drawings`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ pages: pagesPayload }),
+        },
+      );
+      if (res.ok) {
+        toastManager.upsertToast({
+          id: "drawSave",
+          message: "그리기 내역이 저장되었습니다.",
+        });
+      }
+    } catch (e) {
+      console.error("그리기 JSON 서버 게시 실패:", e);
+    }
+  }
+
+  /**
+   * 🌟 3D 페이지 메쉬의 UV(0,0) 자리와 UV(1,1) 자리가 화면(px)의 어디에 위치하는지 계산
+   * (Raycaster 없이 4배 이상 가벼운 2D 화면 좌표 매핑 수행)
+   */
+  function getMeshScreenRect(mesh: THREE.Mesh): PageScreenRect | null {
+    const cam = threeContext?.camera;
+    const container = threeContext?.container;
+    if (!cam || !container || !mesh?.geometry) return null;
+
+    const geom = mesh.geometry as THREE.BufferGeometry;
+    if (!geom.userData.uvCorners) {
+      const uvAttr = geom.attributes.uv;
+      if (!uvAttr) return null;
+
+      let tlIdx = 0;
+      let brIdx = 0;
+      let minDistTL = Infinity;
+      let minDistBR = Infinity;
+
+      for (let i = 0; i < uvAttr.count; i++) {
+        const u = uvAttr.getX(i);
+        const v = uvAttr.getY(i);
+        const dTL = u * u + v * v;
+        const dBR = (1 - u) * (1 - u) + (1 - v) * (1 - v);
+        if (dTL < minDistTL) {
+          minDistTL = dTL;
+          tlIdx = i;
+        }
+        if (dBR < minDistBR) {
+          minDistBR = dBR;
+          brIdx = i;
+        }
+      }
+
+      geom.userData.uvCorners = {
+        tlIdx,
+        brIdx,
+        u0: uvAttr.getX(tlIdx),
+        v0: uvAttr.getY(tlIdx),
+        u1: uvAttr.getX(brIdx),
+        v1: uvAttr.getY(brIdx),
+      };
+    }
+
+    const { tlIdx, brIdx, u0, v0, u1, v1 } = geom.userData.uvCorners;
+    const cw = Math.max(1, container.clientWidth);
+    const ch = Math.max(1, container.clientHeight);
+
+    mesh.updateWorldMatrix(true, false);
+    cam.updateMatrixWorld();
+
+    // 모프 타겟(페이지 플립 변형)까지 자동 반영된 정점 위치 추출 후 카메라 투영
+    mesh.getVertexPosition(tlIdx, tempCornerTL);
+    tempCornerTL.applyMatrix4(mesh.matrixWorld).project(cam);
+
+    mesh.getVertexPosition(brIdx, tempCornerBR);
+    tempCornerBR.applyMatrix4(mesh.matrixWorld).project(cam);
+
+    const ax = (tempCornerTL.x * 0.5 + 0.5) * cw;
+    const ay = (-tempCornerTL.y * 0.5 + 0.5) * ch;
+    const bx = (tempCornerBR.x * 0.5 + 0.5) * cw;
+    const by = (-tempCornerBR.y * 0.5 + 0.5) * ch;
+
+    const du = Math.abs(u1 - u0) > 1e-4 ? u1 - u0 : 1;
+    const dv = Math.abs(v1 - v0) > 1e-4 ? v1 - v0 : 1;
+
+    const x0 = ax - (u0 * (bx - ax)) / du;
+    const y0 = ay - (v0 * (by - ay)) / dv;
+    const x1 = x0 + (bx - ax) / du;
+    const y1 = y0 + (by - ay) / dv;
+
+    return {
+      pageIdx: mesh.userData.pageIndex as number,
+      mesh,
+      x0,
+      y0,
+      x1,
+      y1,
+      w: x1 - x0,
+      h: y1 - y0,
+    };
+  }
+
+  /** 현재 펼쳐진 페이지들의 화면 영역(PageScreenRect) 배열 반환 */
+  function getVisiblePageScreenRects(): PageScreenRect[] {
+    const meshes = getVisiblePageMeshes();
+    const rects: PageScreenRect[] = [];
+    for (const m of meshes) {
+      const r = getMeshScreenRect(m as THREE.Mesh);
+      if (r) rects.push(r);
+    }
+    return rects;
+  }
+
+  /** 화면 좌표(clientX, clientY)가 어느 페이지의 2D 투영 영역 내부인지 O(1) 판별 */
+  function hitTestVisiblePage2D(clientX: number, clientY: number) {
+    const dom = threeContext?.renderer?.domElement;
+    if (!dom) return null;
+    const bounds = dom.getBoundingClientRect();
+    const px = clientX - bounds.left;
+    const py = clientY - bounds.top;
+
+    const rects = getVisiblePageScreenRects();
+    for (const r of rects) {
+      if (Math.abs(r.w) < 1 || Math.abs(r.h) < 1) continue;
+      const u = (px - r.x0) / r.w;
+      const v = (py - r.y0) / r.h;
+      if (u >= 0 && u <= 1 && v >= 0 && v <= 1) {
+        return { rect: r, u, v };
+      }
+    }
+    return null;
+  }
+
+  /** 드래그 중인 포인터 좌표를 해당 페이지의 정규화 UV로 변환 */
+  function clientPointToPageUV(
+    clientX: number,
+    clientY: number,
+    rect: PageScreenRect,
+  ) {
+    const dom = threeContext?.renderer?.domElement;
+    if (!dom || Math.abs(rect.w) < 1 || Math.abs(rect.h) < 1) return null;
+    const bounds = dom.getBoundingClientRect();
+    const px = clientX - bounds.left;
+    const py = clientY - bounds.top;
+    const u = (px - rect.x0) / rect.w;
+    const v = (py - rect.y0) / rect.h;
+    if (u < -0.02 || u > 1.02 || v < -0.02 || v > 1.02) return null;
+    return {
+      u: THREE.MathUtils.clamp(u, 0, 1),
+      v: THREE.MathUtils.clamp(v, 0, 1),
+    };
+  }
+
+  /** 단일 스트로크를 임의의 영역(x0, y0, width, height)에 이차 베지어 커브로 렌더링 */
+  function drawStrokeCurveInRect(
+    ctx: CanvasRenderingContext2D,
+    stroke: DrawStroke,
+    x0: number,
+    y0: number,
+    width: number,
+    height: number,
+  ) {
+    const pts = stroke.points;
+    if (!pts || pts.length < 2) return;
+
+    ctx.save();
+    ctx.globalCompositeOperation =
+      stroke.mode === "erase" ? "destination-out" : "source-over";
+    const styleColor = stroke.mode === "erase" ? "rgba(0,0,0,1)" : stroke.color;
+    ctx.strokeStyle = styleColor;
+    ctx.fillStyle = styleColor;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    const lineWidth = Math.max(1.2, (stroke.size / 2000) * Math.abs(width));
+    ctx.lineWidth = lineWidth;
+
+    const numPts = Math.floor(pts.length / 2);
+    const sx0 = x0 + pts[0] * width;
+    const sy0 = y0 + pts[1] * height;
+
+    if (numPts === 1) {
+      ctx.beginPath();
+      ctx.arc(sx0, sy0, lineWidth / 2, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (numPts === 2) {
+      ctx.beginPath();
+      ctx.moveTo(sx0, sy0);
+      ctx.lineTo(x0 + pts[2] * width, y0 + pts[3] * height);
+      ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(sx0, sy0);
+      for (let i = 1; i < numPts - 1; i++) {
+        const cx = x0 + pts[i * 2] * width;
+        const cy = y0 + pts[i * 2 + 1] * height;
+        const nx = x0 + pts[(i + 1) * 2] * width;
+        const ny = y0 + pts[(i + 1) * 2 + 1] * height;
+        ctx.quadraticCurveTo(cx, cy, (cx + nx) / 2, (cy + ny) / 2);
+      }
+      ctx.lineTo(
+        x0 + pts[(numPts - 1) * 2] * width,
+        y0 + pts[(numPts - 1) * 2 + 1] * height,
+      );
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  /**
+   * 🌟 최상단 2D 그리기 레이어(drawingOverlayCanvas) 전체 갱신
+   * (화면 해상도만 사용하므로 2000px+ 텍스처 업로드 대비 4배 이상 가볍고 줌/패닝 시에도 즉시 재투영)
+   */
+  function redrawOverlayCanvas() {
+    if (!drawingOverlayCanvas || !threeContext?.container) return;
+    const container = threeContext.container;
+    const cw = Math.max(1, container.clientWidth);
+    const ch = Math.max(1, container.clientHeight);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    if (
+      drawingOverlayCanvas.width !== Math.floor(cw * dpr) ||
+      drawingOverlayCanvas.height !== Math.floor(ch * dpr)
+    ) {
+      drawingOverlayCanvas.width = Math.floor(cw * dpr);
+      drawingOverlayCanvas.height = Math.floor(ch * dpr);
+    }
+
+    const ctx = drawingOverlayCanvas.getContext("2d");
+    if (!ctx) return;
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cw, ch);
+
+    if (!isDrawingMode) return;
+
+    const rects = getVisiblePageScreenRects();
+    for (const r of rects) {
+      const strokes = bookDrawingsMap.get(r.pageIdx) || [];
+      const hasActive =
+        activeDrawingSession && activeDrawingSession.pageIdx === r.pageIdx;
+      if (strokes.length === 0 && !hasActive) continue;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(
+        Math.min(r.x0, r.x1),
+        Math.min(r.y0, r.y1),
+        Math.abs(r.w),
+        Math.abs(r.h),
+      );
+      ctx.clip();
+
+      for (const s of strokes) {
+        drawStrokeCurveInRect(ctx, s, r.x0, r.y0, r.w, r.h);
+      }
+      if (hasActive && activeDrawingSession) {
+        drawStrokeCurveInRect(
+          ctx,
+          activeDrawingSession.stroke,
+          r.x0,
+          r.y0,
+          r.w,
+          r.h,
+        );
+      }
+      ctx.restore();
+    }
+  }
+
+  /**
+   * 🌟 포인터 이동 시 최상단 2D 그리기 레이어에만 최신 커브 선분 1개를 즉시 렌더링 (WebGL 텍스처 업데이트 0회)
+   */
+  function drawIncrementalSegmentOnOverlay2D(session: ActiveDrawingSession) {
+    if (!drawingOverlayCanvas || !threeContext?.container) return;
+    const ctx = drawingOverlayCanvas.getContext("2d");
+    if (!ctx) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const { rect, stroke } = session;
+    const pts = stroke.points;
+    const numPts = Math.floor(pts.length / 2);
+    const { x0, y0, w, h } = rect;
+    const lineWidth = Math.max(1.2, (stroke.size / 2000) * Math.abs(w));
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(
+      Math.min(rect.x0, rect.x1),
+      Math.min(rect.y0, rect.y1),
+      Math.abs(w),
+      Math.abs(h),
+    );
+    ctx.clip();
+
+    ctx.globalCompositeOperation =
+      stroke.mode === "erase" ? "destination-out" : "source-over";
+    const styleColor = stroke.mode === "erase" ? "rgba(0,0,0,1)" : stroke.color;
+    ctx.strokeStyle = styleColor;
+    ctx.fillStyle = styleColor;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.lineWidth = lineWidth;
+
+    if (numPts === 1) {
+      const sx0 = x0 + pts[0] * w;
+      const sy0 = y0 + pts[1] * h;
+      ctx.beginPath();
+      ctx.arc(sx0, sy0, lineWidth / 2, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (numPts === 2) {
+      const sx0 = x0 + pts[0] * w;
+      const sy0 = y0 + pts[1] * h;
+      const sx1 = x0 + pts[2] * w;
+      const sy1 = y0 + pts[3] * h;
+      ctx.beginPath();
+      ctx.moveTo(sx0, sy0);
+      ctx.lineTo((sx0 + sx1) / 2, (sy0 + sy1) / 2);
+      ctx.stroke();
+    } else {
+      const i = numPts - 2;
+      const prevX = x0 + pts[(i - 1) * 2] * w;
+      const prevY = y0 + pts[(i - 1) * 2 + 1] * h;
+      const currX = x0 + pts[i * 2] * w;
+      const currY = y0 + pts[i * 2 + 1] * h;
+      const nextX = x0 + pts[(i + 1) * 2] * w;
+      const nextY = y0 + pts[(i + 1) * 2 + 1] * h;
+
+      const startX = i === 1 ? prevX : (prevX + currX) / 2;
+      const startY = i === 1 ? prevY : (prevY + currY) / 2;
+      const endX = (currX + nextX) / 2;
+      const endY = (currY + nextY) / 2;
+
+      ctx.beginPath();
+      ctx.moveTo(startX, startY);
+      ctx.quadraticCurveTo(currX, currY, endX, endY);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  /**
+   * 🌟 현재 3D 씬의 어떤 페이지 메쉬에든 특정 텍스처가 바인딩되어 있는지 확인
+   * (바인딩 중인 텍스처를 성급히 dispose하여 페이지가 검게 뜨는 현상을 원천 차단)
+   */
+  function isTextureBoundToAnyMesh(
+    tex: THREE.Texture | null | undefined,
+  ): boolean {
+    if (!tex || !AllPages.length) return false;
+    for (const p of AllPages) {
+      if (!p?.page) continue;
+      for (const name of ["Plane", "Plane_1"]) {
+        const m = p.page.getObjectByName(name) as any;
+        const mat = m?.material;
+        if (mat && (mat.map === tex || mat.emissiveMap === tex)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /** 현재 화면에 펼쳐져 있어 고해상도 텍스처를 유지해야 하는 페이지 인덱스 목록 반환 */
+  function getCurrentActiveHighResIndices(): number[] {
+    if (!PagePaths?.length) return [];
+    if (LookCoverStatus === "idle") return [0];
+    if (LookCoverStatus === "back") return [PagePaths.length - 1];
+    if (singlePageForm) return [CurrentViewPage];
+    if (CurrentViewPage === 0) return [0];
+    if (CurrentViewPage >= AllPages.length) return [PagePaths.length - 1];
+    const base = (CurrentViewPage - 1) * 2;
+    return [base, base + 1];
+  }
+
+  /**
+   * 🌟 페이지 넘김 애니메이션 직전 또는 그리기 종료 시점에만 1회 3D 페이지 텍스처로 베이킹
+   */
+  function bakePageStrokesToTexture(pageIdx: number): THREE.Texture | null {
+    const state = highResPageDrawStates.get(pageIdx);
+    if (!state) return null;
+
+    const strokes = bookDrawingsMap.get(pageIdx) || [];
+    const cacheKey = `p_${pageIdx}`;
+
+    // 그리기가 없는 경우: 원본 페이지 텍스처(baseTexture)를 그대로 유지하여
+    // 페이지 전환 후 일정 시간(1000ms) 뒤 썸네일로 자연스럽게 교체되도록 보장
+    if (strokes.length === 0) {
+      if (
+        state.bakedTexture &&
+        !isTextureBoundToAnyMesh(state.bakedTexture)
+      ) {
+        state.bakedTexture.dispose();
+        state.bakedTexture = null;
+        state.bakedCanvas = null;
+      }
+      highResTextures.set(cacheKey, state.baseTexture);
+      return state.baseTexture;
+    }
+
+    const w = state.baseBitmap.width;
+    const h = state.baseBitmap.height;
+
+    const strokeCanvas = document.createElement("canvas");
+    strokeCanvas.width = w;
+    strokeCanvas.height = h;
+    const sCtx = strokeCanvas.getContext("2d")!;
+    for (const s of strokes) {
+      drawStrokeCurveInRect(sCtx, s, 0, 0, w, h);
+    }
+
+    let displayCanvas = state.bakedCanvas;
+    if (
+      !displayCanvas ||
+      displayCanvas.width !== w ||
+      displayCanvas.height !== h
+    ) {
+      displayCanvas = document.createElement("canvas");
+      displayCanvas.width = w;
+      displayCanvas.height = h;
+      state.bakedCanvas = displayCanvas;
+    }
+
+    const dCtx = displayCanvas.getContext("2d")!;
+    dCtx.clearRect(0, 0, w, h);
+    dCtx.drawImage(state.baseBitmap, 0, 0, w, h);
+    dCtx.drawImage(strokeCanvas, 0, 0, w, h);
+
+    if (
+      state.bakedTexture &&
+      (state.bakedTexture as THREE.CanvasTexture).image === displayCanvas
+    ) {
+      state.bakedTexture.needsUpdate = true;
+      highResTextures.set(cacheKey, state.bakedTexture);
+      return state.bakedTexture;
+    }
+
+    if (state.bakedTexture && !isTextureBoundToAnyMesh(state.bakedTexture)) {
+      state.bakedTexture.dispose();
+    }
+    const bakedTex = new THREE.CanvasTexture(displayCanvas);
+    bakedTex.flipY = false;
+    bakedTex.colorSpace = THREE.SRGBColorSpace;
+    // Mipmap 재생성 부하 제거로 2000px+ 텍스처 업로드 지연 최소화
+    bakedTex.generateMipmaps = false;
+    bakedTex.minFilter = THREE.LinearFilter;
+    bakedTex.magFilter = THREE.LinearFilter;
+    bakedTex.needsUpdate = true;
+
+    state.bakedTexture = bakedTex;
+    highResTextures.set(cacheKey, bakedTex);
+    return bakedTex;
+  }
+
+  /**
+   * 🌟 그리기 선이 완료된 이미지도 원본과 동일한 128px 썸네일 파이프라인(inMemoryThumbnails[pageIdx])을 타도록 갱신
+   * (페이지 넘김 1000ms 후 썸네일 교체 및 "촤라락" 고속 플립 흐름도에 그대로 편승)
+   */
+  function updateThumbnailWithDrawings(pageIdx: number) {
+    const baseThumb = thumbBaseBitmaps[pageIdx];
+    if (!baseThumb) return;
+
+    const strokes = bookDrawingsMap.get(pageIdx) || [];
+    const w = baseThumb.width;
+    const h = baseThumb.height;
+
+    const existingTex = inMemoryThumbnails[pageIdx];
+    const isExistingCanvas =
+      existingTex &&
+      (existingTex as any).isCanvasTexture &&
+      existingTex.image instanceof HTMLCanvasElement &&
+      existingTex.image.width === w &&
+      existingTex.image.height === h;
+
+    const thumbCanvas = isExistingCanvas
+      ? (existingTex.image as HTMLCanvasElement)
+      : document.createElement("canvas");
+    if (!isExistingCanvas) {
+      thumbCanvas.width = w;
+      thumbCanvas.height = h;
+    }
+
+    const tCtx = thumbCanvas.getContext("2d")!;
+    tCtx.clearRect(0, 0, w, h);
+    tCtx.drawImage(baseThumb, 0, 0, w, h);
+
+    if (strokes.length > 0) {
+      const sCanvas = document.createElement("canvas");
+      sCanvas.width = w;
+      sCanvas.height = h;
+      const sCtx = sCanvas.getContext("2d")!;
+      for (const s of strokes) {
+        drawStrokeCurveInRect(sCtx, s, 0, 0, w, h);
+      }
+      tCtx.drawImage(sCanvas, 0, 0, w, h);
+    }
+
+    if (isExistingCanvas) {
+      existingTex.needsUpdate = true;
+      return;
+    }
+
+    const newTex = new THREE.CanvasTexture(thumbCanvas);
+    newTex.flipY = false;
+    newTex.colorSpace = THREE.SRGBColorSpace;
+    newTex.generateMipmaps = false;
+    newTex.minFilter = THREE.LinearFilter;
+    newTex.needsUpdate = true;
+    inMemoryThumbnails[pageIdx] = newTex;
+
+    if (existingTex && !isTextureBoundToAnyMesh(existingTex)) {
+      existingTex.dispose();
+    }
+  }
+
+  /**
+   * 🌟 그리기 모드 진입:
+   * 3D 페이지 메쉬에는 순수 원본 이미지(baseTexture)만 표시하고,
+   * 모든 스트로크는 최상단 2D 그리기 레이어(drawingOverlayCanvas)에 분리 렌더링
+   */
+  async function enterDrawingMode() {
+    isDrawingMode = true;
+    isColorPickerOpen = false;
+
+    const meshes = getVisiblePageMeshes();
+    for (const m of meshes) {
+      const pageIdx = m.userData.pageIndex;
+      await loadHighResTexture(pageIdx);
+      const state = highResPageDrawStates.get(pageIdx);
+      if (state && (m as any).material) {
+        (m as any).material.map = state.baseTexture;
+        if ((m as any).material.emissiveMap) {
+          (m as any).material.emissiveMap = state.baseTexture;
+        }
+        (m as any).material.needsUpdate = true;
+      }
+    }
+
+    await new Promise(requestAnimationFrame);
+    redrawOverlayCanvas();
+  }
+
+  /**
+   * 🌟 그리기 모드 종료 및 페이지 전환 직전 텍스처 처리:
+   * - 그리기가 있는 페이지: 커브가 합성된 이미지로 텍스처를 대체하고, 동일한 썸네일 경로(inMemoryThumbnails)도 함께 갱신
+   * - 그리기가 없는 페이지: 원본 페이지 텍스처(baseTexture)를 날리지 않고 그대로 유지하여
+   *   페이지가 완전히 넘어간 뒤(1000ms 후) 썸네일로 전환되게 함으로써 검은 페이지 현상 방지
+   */
+  async function exitDrawingModeAndSave() {
+    if (activeDrawingSession) {
+      commitActiveStroke(activeDrawingSession);
+      activeDrawingSession = null;
+    }
+
+    const meshes = getVisiblePageMeshes();
+    for (const m of meshes) {
+      const pageIdx = m.userData.pageIndex;
+      const strokes = bookDrawingsMap.get(pageIdx) || [];
+
+      if (strokes.length > 0) {
+        const baked = bakePageStrokesToTexture(pageIdx);
+        if (baked && (m as any).material) {
+          (m as any).material.map = baked;
+          if ((m as any).material.emissiveMap) {
+            (m as any).material.emissiveMap = baked;
+          }
+          (m as any).material.needsUpdate = true;
+        }
+        updateThumbnailWithDrawings(pageIdx);
+      } else {
+        // 그리기가 없으면 원본 고해상도 텍스처를 그대로 유지 (1000ms 뒤 썸네일 흐름도로 자연 전환)
+        const state = highResPageDrawStates.get(pageIdx);
+        if (state) {
+          highResTextures.set(`p_${pageIdx}`, state.baseTexture);
+          if (
+            (m as any).material &&
+            (m as any).material.map !== state.baseTexture
+          ) {
+            (m as any).material.map = state.baseTexture;
+            if ((m as any).material.emissiveMap) {
+              (m as any).material.emissiveMap = state.baseTexture;
+            }
+            (m as any).material.needsUpdate = true;
+          }
+        }
+        // 이전에 그렸던 선을 모두 지웠거나 Undo한 경우 썸네일도 깨끗한 원본 썸네일로 복구
+        if (dirtyDrawingPages.has(pageIdx)) {
+          updateThumbnailWithDrawings(pageIdx);
+        }
+      }
+    }
+
+    isDrawingMode = false;
+    isColorPickerOpen = false;
+    await saveDrawingsToServer();
+  }
+
+  /** 그리기 모드 토글 버튼 핸들러 */
+  async function toggleDrawingMode() {
+    if (LookCoverStatus === "idle" || isPageTransitioning()) return;
+
+    if (isDrawingMode) {
+      await exitDrawingModeAndSave();
+    } else {
+      await enterDrawingMode();
+    }
+  }
+
+  /** 2D 그리기 레이어에서 스트로크 시작 */
+  function startDrawingStroke2D(rect: PageScreenRect, u: number, v: number) {
+    const nu = Number(THREE.MathUtils.clamp(u, 0, 1).toFixed(4));
+    const nv = Number(THREE.MathUtils.clamp(v, 0, 1).toFixed(4));
+    const effectiveSize =
+      drawToolMode === "erase" ? drawBrushSize * 2.4 : drawBrushSize;
+
+    activeDrawingSession = {
+      pageIdx: rect.pageIdx,
+      mesh: rect.mesh,
+      rect,
+      stroke: {
+        mode: drawToolMode,
+        color: drawColor,
+        size: effectiveSize,
+        points: [nu, nv],
+      },
+    };
+    drawIncrementalSegmentOnOverlay2D(activeDrawingSession);
+  }
+
+  /** 2D 그리기 레이어에 스트로크 포인트 추가 (60fps+ 무부하 렌더링) */
+  function appendDrawingStrokePoint2D(
+    session: ActiveDrawingSession,
+    u: number,
+    v: number,
+  ) {
+    const pts = session.stroke.points;
+    const lastU = pts[pts.length - 2];
+    const lastV = pts[pts.length - 1];
+    if (Math.hypot(u - lastU, v - lastV) < 0.001) return;
+
+    const nu = Number(THREE.MathUtils.clamp(u, 0, 1).toFixed(4));
+    const nv = Number(THREE.MathUtils.clamp(v, 0, 1).toFixed(4));
+    pts.push(nu, nv);
+    drawIncrementalSegmentOnOverlay2D(session);
+  }
+
+  /** 스트로크 완료 확정 (3D 텍스처 베이킹은 페이지 전환/종료 시점까지 지연) */
+  function commitActiveStroke(session: ActiveDrawingSession) {
+    const { pageIdx, stroke } = session;
+    if (stroke.points.length < 2) return;
+
+    const list = bookDrawingsMap.get(pageIdx) || [];
+    list.push(stroke);
+    bookDrawingsMap.set(pageIdx, list);
+
+    undoPageHistory.push(pageIdx);
+    redoPageHistory = [];
+    redoStrokesMap.set(pageIdx, []);
+    dirtyDrawingPages.add(pageIdx);
+    syncUndoRedoCounts();
+
+    redrawOverlayCanvas();
+  }
+
+  /** 멀티터치 전환 등으로 취소된 미완성 스트로크 복구 */
+  function cancelActiveStroke(_session: ActiveDrawingSession) {
+    redrawOverlayCanvas();
+  }
+
+  /** Undo (실행 취소) — 2D 그리기 레이어만 즉시 갱신 */
+  function undoDrawing() {
+    if (undoPageHistory.length === 0) return;
+    const pageIdx = undoPageHistory.pop()!;
+    const strokes = bookDrawingsMap.get(pageIdx) || [];
+    if (strokes.length === 0) {
+      syncUndoRedoCounts();
+      return;
+    }
+
+    const popped = strokes.pop()!;
+    bookDrawingsMap.set(pageIdx, strokes);
+
+    const redoList = redoStrokesMap.get(pageIdx) || [];
+    redoList.push(popped);
+    redoStrokesMap.set(pageIdx, redoList);
+    redoPageHistory.push(pageIdx);
+
+    dirtyDrawingPages.add(pageIdx);
+    syncUndoRedoCounts();
+    redrawOverlayCanvas();
+  }
+
+  /** Redo (다시 실행) — 2D 그리기 레이어만 즉시 갱신 */
+  function redoDrawing() {
+    if (redoPageHistory.length === 0) return;
+    const pageIdx = redoPageHistory.pop()!;
+    const redoList = redoStrokesMap.get(pageIdx) || [];
+    if (redoList.length === 0) {
+      syncUndoRedoCounts();
+      return;
+    }
+
+    const restored = redoList.pop()!;
+    redoStrokesMap.set(pageIdx, redoList);
+
+    const strokes = bookDrawingsMap.get(pageIdx) || [];
+    strokes.push(restored);
+    bookDrawingsMap.set(pageIdx, strokes);
+    undoPageHistory.push(pageIdx);
+
+    dirtyDrawingPages.add(pageIdx);
+    syncUndoRedoCounts();
+    redrawOverlayCanvas();
+  }
+
+  /** 현재 화면에 펼쳐진 활성 페이지 메쉬 목록 수집 */
+  function getVisiblePageMeshes(): THREE.Object3D[] {
+    const meshes: THREE.Object3D[] = [];
+    if (!AllPages.length || LookCoverStatus === "idle") return meshes;
+
+    const addIfValid = (pageObj: THREE.Object3D | undefined, name: string) => {
+      const m = pageObj?.getObjectByName(name);
+      if (
+        m &&
+        typeof m.userData?.pageIndex === "number" &&
+        m.userData.pageIndex >= 0 &&
+        !m.userData.isBlank
+      ) {
+        meshes.push(m);
+      }
+    };
+
+    if (LookCoverStatus === "back") {
+      addIfValid(AllPages[AllPages.length - 1]?.page, "Plane_1");
+    } else if (CurrentViewPage === 0) {
+      addIfValid(AllPages[0]?.page, "Plane");
+    } else if (CurrentViewPage < AllPages.length) {
+      if (!singlePageForm) {
+        addIfValid(AllPages[CurrentViewPage - 1]?.page, "Plane_1");
+      }
+      addIfValid(AllPages[CurrentViewPage]?.page, "Plane");
+    } else {
+      addIfValid(AllPages[AllPages.length - 1]?.page, "Plane_1");
+    }
+    return meshes;
+  }
+
+  /** 모프 타겟(페이지 넘김 변형) 적용 후에도 바운딩 영역이 정상 유지되도록 확장 */
+  function expandGeometryBoundsForMorphs(geometry: THREE.BufferGeometry) {
+    geometry.computeBoundingBox();
+    if (geometry.morphAttributes?.position && geometry.boundingBox) {
+      const tmp = new THREE.Vector3();
+      for (const attr of geometry.morphAttributes.position) {
+        for (let k = 0; k < attr.count; k++) {
+          tmp.fromBufferAttribute(attr, k);
+          geometry.boundingBox.expandByPoint(tmp);
+        }
+      }
+      geometry.boundingBox.expandByScalar(2.0);
+    }
+    if (geometry.boundingBox) {
+      geometry.boundingSphere = new THREE.Sphere();
+      geometry.boundingBox.getBoundingSphere(geometry.boundingSphere);
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -1277,9 +2230,14 @@
       // 전체 원본 페이지 경로 수집 (물리적 양면 책자 보존)
       PagePaths = getSortedImagePaths(inMemoryZip);
 
+      // 🌟 서버에 저장된 사용자의 페이지별 그리기(커브 스트로크) JSON 로드
+      await fetchBookDrawingsFromServer(info.id);
+
       // 3. 🌟 128px 초경량 썸네일을 RAM에만 생성 (디스크 저장 X, 고속 넘김 100% 지원)
-      inMemoryThumbnails.forEach((t) => t.dispose());
+      inMemoryThumbnails.forEach((t) => t?.dispose());
       inMemoryThumbnails = new Array(PagePaths.length);
+      thumbBaseBitmaps.forEach((b) => b?.close?.());
+      thumbBaseBitmaps = new Array(PagePaths.length);
 
       for (let i = 0, len = PagePaths.length; i < len; i++) {
         // 맛보기 상태이고 5페이지 이후라면 생성 자체를 건너뜀 (완전 빈 페이지로 바인딩)
@@ -1292,6 +2250,7 @@
           resizeWidth: 128,
           resizeQuality: "low",
         });
+        thumbBaseBitmaps[i] = thumbBitmap;
 
         // 첫 페이지에서 종횡비 측정
         if (i === 0) {
@@ -1299,12 +2258,16 @@
           PageSize.y = thumbBitmap.height * (2000 / 128);
         }
 
-        const thumbTexture = new THREE.Texture(thumbBitmap);
-        thumbTexture.flipY = false;
-        thumbTexture.colorSpace = THREE.SRGBColorSpace;
-        thumbTexture.needsUpdate = true;
+        if ((bookDrawingsMap.get(i)?.length || 0) > 0) {
+          updateThumbnailWithDrawings(i);
+        } else {
+          const thumbTexture = new THREE.Texture(thumbBitmap);
+          thumbTexture.flipY = false;
+          thumbTexture.colorSpace = THREE.SRGBColorSpace;
+          thumbTexture.needsUpdate = true;
 
-        inMemoryThumbnails[i] = thumbTexture;
+          inMemoryThumbnails[i] = thumbTexture;
+        }
       }
 
       // 4. 3D 페이지 오브젝트 생성
@@ -1320,7 +2283,8 @@
   }
 
   /**
-   * 🌟 온디맨드 고해상도(2000px+) 스왑: 멈춰 서서 읽는 페이지만 원본 추출
+   * 🌟 온디맨드 고해상도(2000px+) 스왑:
+   * 순수 원본 텍스처(baseTexture)를 생성하고, 저장된 필기가 있고 비-그리기 상태일 때만 1회 합성(Bake)
    */
   async function loadHighResTexture(
     pageIdx: number,
@@ -1329,31 +2293,96 @@
     if (isPreviewMode.value && pageIdx >= 5) return null; // 맛보기 제한
 
     const cacheKey = `p_${pageIdx}`;
-    if (highResTextures.has(cacheKey)) {
-      return highResTextures.get(cacheKey)!;
+    const existingState = highResPageDrawStates.get(pageIdx);
+    if (existingState) {
+      if (isDrawingMode) {
+        return existingState.baseTexture;
+      }
+      const savedStrokes = bookDrawingsMap.get(pageIdx) || [];
+      if (savedStrokes.length > 0) {
+        return (
+          existingState.bakedTexture ||
+          bakePageStrokesToTexture(pageIdx) ||
+          existingState.baseTexture
+        );
+      }
+      highResTextures.set(cacheKey, existingState.baseTexture);
+      return existingState.baseTexture;
     }
 
     try {
       const blob = await getImageBlob(inMemoryZip, PagePaths[pageIdx]);
       // 2000px+ 원본 크기 그대로 비트맵 생성
       const fullBitmap = await createImageBitmap(blob);
-      const texture = new THREE.Texture(fullBitmap);
-      texture.flipY = false;
-      texture.colorSpace = THREE.SRGBColorSpace;
-      texture.needsUpdate = true;
 
-      highResTextures.set(cacheKey, texture);
-      return texture;
+      const baseTexture = new THREE.Texture(fullBitmap);
+      baseTexture.flipY = false;
+      baseTexture.colorSpace = THREE.SRGBColorSpace;
+      baseTexture.generateMipmaps = false;
+      baseTexture.minFilter = THREE.LinearFilter;
+      baseTexture.magFilter = THREE.LinearFilter;
+      baseTexture.needsUpdate = true;
+
+      highResPageDrawStates.set(pageIdx, {
+        baseBitmap: fullBitmap,
+        baseTexture,
+        bakedCanvas: null,
+        bakedTexture: null,
+      });
+
+      const savedStrokes = bookDrawingsMap.get(pageIdx) || [];
+      if (!isDrawingMode && savedStrokes.length > 0) {
+        const baked = bakePageStrokesToTexture(pageIdx);
+        return baked || baseTexture;
+      }
+
+      highResTextures.set(cacheKey, baseTexture);
+      return baseTexture;
     } catch {
       return null;
     }
   }
 
-  /** 지나간 페이지의 고해상도 텍스처 메모리 즉시 회수 (VRAM 낭비 0%) */
-  function clearHighResCache(keepIndices: number[] = []) {
-    const keepKeys = keepIndices.map((i) => `p_${i}`);
+  /**
+   * 🌟 지나간 페이지의 고해상도 텍스처 메모리 회수:
+   * 페이지 넘김(1000ms) 완료 후 썸네일로 교체된 뒤에 호출되며,
+   * 아직 3D 씬의 어떤 메쉬에라도 바인딩 중인 텍스처는 절대 dispose하지 않아 검은 페이지 현상을 방지
+   */
+  function clearHighResCache(keepIndices: number[] = [], forceAll = false) {
+    if (forceAll) {
+      for (const texture of highResTextures.values()) {
+        texture.dispose();
+      }
+      highResTextures.clear();
+      for (const state of highResPageDrawStates.values()) {
+        state.baseTexture?.dispose();
+        state.bakedTexture?.dispose();
+        state.baseBitmap?.close?.();
+      }
+      highResPageDrawStates.clear();
+      return;
+    }
+
+    const keepKeys = new Set(keepIndices.map((i) => `p_${i}`));
+
+    for (const [pageIdx, state] of highResPageDrawStates.entries()) {
+      if (keepIndices.includes(pageIdx)) continue;
+      // 3D 페이지가 아직 넘어가는 중이거나 썸네일로 교체되기 전이어서 메쉬가 물고 있다면 보존
+      if (
+        isTextureBoundToAnyMesh(state.baseTexture) ||
+        isTextureBoundToAnyMesh(state.bakedTexture)
+      ) {
+        continue;
+      }
+      state.baseTexture?.dispose();
+      state.bakedTexture?.dispose();
+      state.baseBitmap?.close?.();
+      highResPageDrawStates.delete(pageIdx);
+      highResTextures.delete(`p_${pageIdx}`);
+    }
+
     for (const [key, texture] of highResTextures.entries()) {
-      if (!keepKeys.includes(key)) {
+      if (!keepKeys.has(key) && !isTextureBoundToAnyMesh(texture)) {
         texture.dispose();
         highResTextures.delete(key);
       }
@@ -1418,7 +2447,6 @@
       PageObj.traverse((obj) => {
         if (obj.isMesh) {
           obj.material = obj.material.clone();
-          obj.geometry.computeBoundingBox();
           if (obj.geometry.morphAttributes.position) {
             const morphPositions = obj.geometry.morphAttributes.position;
             morphPositions.forEach((attr) => {
@@ -1428,6 +2456,7 @@
             });
             obj.geometry.attributes.position.needsUpdate = true;
           }
+          expandGeometryBoundsForMorphs(obj.geometry);
         }
       });
       PageObj.scale.set(scaleX, 1, scaleZ);
@@ -1460,7 +2489,6 @@
       PageObj.traverse((obj) => {
         if (obj.isMesh) {
           obj.material = obj.material.clone();
-          obj.geometry.computeBoundingBox();
           if (obj.geometry.morphAttributes.position) {
             const morphPositions = obj.geometry.morphAttributes.position;
             morphPositions.forEach((attr) => {
@@ -1470,6 +2498,7 @@
             });
             obj.geometry.attributes.position.needsUpdate = true;
           }
+          expandGeometryBoundsForMorphs(obj.geometry);
         }
       });
       PageObj.scale.set(scaleX, 1, scaleZ);
@@ -1495,7 +2524,6 @@
       PageObj.traverse((obj) => {
         if (obj.isMesh) {
           obj.material = obj.material.clone();
-          obj.geometry.computeBoundingBox();
           if (obj.geometry.morphAttributes.position) {
             const morphPositions = obj.geometry.morphAttributes.position;
             morphPositions.forEach((attr) => {
@@ -1505,6 +2533,7 @@
             });
             obj.geometry.attributes.position.needsUpdate = true;
           }
+          expandGeometryBoundsForMorphs(obj.geometry);
         }
       });
       PageObj.scale.set(scaleX, 1, scaleZ);
@@ -1564,35 +2593,47 @@
       isBlank = true;
     }
 
-    let texture: THREE.Texture;
+    targetObj.userData.pageIndex = isBlank ? -1 : i;
+    targetObj.userData.isBlank = Boolean(isBlank);
+    const reqId = (targetObj.userData.texReqId || 0) + 1;
+    targetObj.userData.texReqId = reqId;
+
+    const applyTextureToMesh = (tex: THREE.Texture) => {
+      if (!tex) return;
+      targetObj.material.map = tex;
+
+      if (isEmission) {
+        targetObj.material.emissive = new THREE.Color(0xffffff);
+        targetObj.material.emissiveMap = tex;
+        if (targetObj.material.emissiveIntensity < 1) {
+          animateEmissive(targetObj, 1);
+        }
+      } else if (targetObj.material.emissiveIntensity > 0) {
+        animateEmissive(targetObj, 0);
+      }
+      targetObj.material.needsUpdate = true;
+    };
 
     if (isBlank) {
       const data = new Uint8Array([255, 255, 255, 255]);
-      texture = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
+      const texture = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
       texture.needsUpdate = true;
+      applyTextureToMesh(texture);
     } else if (isOriginal) {
+      // 🌟 고해상도 비트맵 비동기 디코딩 중 빈 프레임이 보이지 않도록 썸네일(그리기 반영본 포함)을 즉시 선적용
+      if (!highResPageDrawStates.has(i) && inMemoryThumbnails[i]) {
+        applyTextureToMesh(inMemoryThumbnails[i]);
+      }
       // 🌟 현재 읽고 있는 페이지: 고해상도(2000px+) 텍스처 온디맨드 로드
       const highRes = await loadHighResTexture(i);
-      texture = highRes || inMemoryThumbnails[i];
+      if (targetObj.userData.texReqId !== reqId) return;
+      const texture = highRes || inMemoryThumbnails[i];
+      if (texture) applyTextureToMesh(texture);
     } else {
-      // 🌟 넘김 연출("촤라락") 및 배경 상태: RAM에 캐시된 128px 초경량 썸네일 사용
-      texture = inMemoryThumbnails[i];
+      // 🌟 넘김 연출("촤라락") 및 1000ms 후 배경 상태: RAM에 캐시된 128px 썸네일(그리기 완료본 포함) 사용
+      const texture = inMemoryThumbnails[i];
+      if (texture) applyTextureToMesh(texture);
     }
-
-    if (!texture) return;
-
-    targetObj.material.map = texture;
-
-    if (isEmission) {
-      targetObj.material.emissive = new THREE.Color(0xffffff);
-      targetObj.material.emissiveMap = texture;
-      if (targetObj.material.emissiveIntensity < 1) {
-        animateEmissive(targetObj, 1);
-      }
-    } else if (targetObj.material.emissiveIntensity > 0) {
-      animateEmissive(targetObj, 0);
-    }
-    targetObj.material.needsUpdate = true;
   }
 
   function disposeObject3D(
@@ -1717,6 +2758,7 @@
               isFront: true,
               isOriginal: false,
             });
+          clearHighResCache(getCurrentActiveHighResIndices());
         }, 1000);
       } else {
         if (CurrentViewPage == 0) isMoved = true;
@@ -1784,9 +2826,7 @@
             });
           }
 
-          // 지나간 고화질 텍스처 정리 및 메모리 회수
-          clearHighResCache([current * 2, current * 2 + 1]);
-
+          // 🌟 3D 페이지가 완전히 넘어간 뒤(1000ms) 썸네일로 교체하고 나서 지나간 고해상도 텍스처를 회수
           setTimeout(() => {
             if (current == CurrentViewPage) return;
             if (current == 0) {
@@ -1817,6 +2857,7 @@
                 isOriginal: false,
               });
             }
+            clearHighResCache(getCurrentActiveHighResIndices());
           }, 1000);
         }
       }
@@ -1845,6 +2886,7 @@
                 isFront: true,
                 isOriginal: false,
               });
+              clearHighResCache(getCurrentActiveHighResIndices());
             }, 1000);
           } else {
             toggleMove(
@@ -1858,6 +2900,7 @@
                 isFront: false,
                 isOriginal: false,
               });
+              clearHighResCache(getCurrentActiveHighResIndices());
             }, 1000);
           }
         }
@@ -1938,8 +2981,7 @@
             });
           }
 
-          clearHighResCache([next * 2, next * 2 + 1]);
-
+          // 🌟 3D 페이지가 완전히 넘어간 뒤(1000ms) 썸네일로 교체하고 나서 지나간 고해상도 텍스처를 회수
           setTimeout(() => {
             if (prev == CurrentViewPage) return;
             if (current == 0) {
@@ -1972,6 +3014,7 @@
                 },
               );
             }
+            clearHighResCache(getCurrentActiveHighResIndices());
           }, 1000);
         }
       }
@@ -2046,6 +3089,9 @@
         document.getElementById("UserInputPage").focus();
       });
     } else {
+      if (isDrawingMode) {
+        exitDrawingModeAndSave();
+      }
       isRunPageAnimating = true;
       const CurrentPage = UserViewPage || CurrentViewPage;
       const inputValue = document.getElementById("UserInputPage")["value"];
@@ -2090,8 +3136,16 @@
     if (turnCooldownTimer) clearTimeout(turnCooldownTimer);
     cancelAnimationFrame(cameraResetRAF);
     // RAM 상의 텍스처 및 비트맵 완전 회수
-    inMemoryThumbnails.forEach((t) => t.dispose());
+    inMemoryThumbnails.forEach((t) => t?.dispose());
     inMemoryThumbnails = [];
+    thumbBaseBitmaps.forEach((b) => b?.close?.());
+    thumbBaseBitmaps = [];
+    for (const state of highResPageDrawStates.values()) {
+      state.baseTexture?.dispose();
+      state.bakedTexture?.dispose();
+      state.baseBitmap?.close?.();
+    }
+    highResPageDrawStates.clear();
     highResTextures.forEach((t) => t.dispose());
     highResTextures.clear();
     inMemoryZip = null;
@@ -2131,6 +3185,21 @@
         overflow: hidden;
     "
 >
+  <!-- 🌟 최상단 2D 그리기 레이어 (그리기 모드에서만 활성화, 페이지 전환 직전에 3D 텍스처로 베이킹) -->
+  {#if isReadingMode.value && isEPubLoaded && isDrawingMode && LookCoverStatus != "idle"}
+    <canvas
+      bind:this={drawingOverlayCanvas}
+      class="drawing-overlay-canvas"
+      style="
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+      "
+    ></canvas>
+  {/if}
+
   {#if isEPubLoaded}
     <button
       onclick={UserWantInputPageNumber}
@@ -2207,6 +3276,126 @@
     </button>
   {/if}
 
+  <!-- 🌟 우측 세로형 그리기 UI 패널 (works/voidDraw_1793792129657.webp 레이아웃 참조) -->
+  {#if isReadingMode.value && isEPubLoaded && isDrawingMode && LookCoverStatus != "idle"}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      class="draw-ui-wrapper"
+      transition:fly={{ x: 40, duration: 220 }}
+      onpointerdown={(e) => e.stopPropagation()}
+      onpointermove={(e) => e.stopPropagation()}
+      onpointerup={(e) => e.stopPropagation()}
+      onwheel={(e) => e.stopPropagation()}
+    >
+      {#if isColorPickerOpen}
+        <div
+          class="draw-color-popover"
+          transition:scale={{ start: 0.92, duration: 150 }}
+        >
+          <div class="draw-popover-title">색상 선택</div>
+          <div class="draw-swatch-grid">
+            {#each DRAW_COLOR_PRESETS as preset}
+              <button
+                type="button"
+                class="draw-swatch-btn"
+                class:active={drawColor.toLowerCase() === preset.toLowerCase()}
+                style="background-color: {preset};"
+                onclick={() => {
+                  drawColor = preset;
+                  drawToolMode = "brush";
+                }}
+                aria-label="색상 {preset}"
+              ></button>
+            {/each}
+          </div>
+          <label class="draw-custom-color-row">
+            <span>직접 선택</span>
+            <input
+              type="color"
+              bind:value={drawColor}
+              oninput={() => (drawToolMode = "brush")}
+            />
+          </label>
+          <label class="draw-size-row">
+            <span>굵기 ({drawBrushSize}px)</span>
+            <input
+              type="range"
+              min="4"
+              max="48"
+              step="2"
+              bind:value={drawBrushSize}
+            />
+          </label>
+        </div>
+      {/if}
+
+      <div class="draw-ui-panel">
+        <!-- 1. 붓 (Brush) -->
+        <button
+          type="button"
+          class="draw-tool-btn"
+          class:active={drawToolMode === "brush"}
+          onclick={() => (drawToolMode = "brush")}
+          title="붓 (Brush)"
+        >
+          <span class="draw-tool-icon">🖌️</span>
+          <span class="draw-tool-label">붓</span>
+        </button>
+
+        <!-- 2. 지우개 (Erase - destination-out 블렌드 모드) -->
+        <button
+          type="button"
+          class="draw-tool-btn"
+          class:active={drawToolMode === "erase"}
+          onclick={() => (drawToolMode = "erase")}
+          title="지우개 (Erase)"
+        >
+          <span class="draw-tool-icon">🧽</span>
+          <span class="draw-tool-label">지우개</span>
+        </button>
+
+        <!-- 3. Undo -->
+        <button
+          type="button"
+          class="draw-tool-btn"
+          disabled={undoCount === 0}
+          onclick={undoDrawing}
+          title="실행 취소 (Undo)"
+        >
+          <span class="draw-tool-icon">↩️</span>
+          <span class="draw-tool-label">Undo</span>
+        </button>
+
+        <!-- 4. Redo -->
+        <button
+          type="button"
+          class="draw-tool-btn"
+          disabled={redoCount === 0}
+          onclick={redoDrawing}
+          title="다시 실행 (Redo)"
+        >
+          <span class="draw-tool-icon">↪️</span>
+          <span class="draw-tool-label">Redo</span>
+        </button>
+
+        <!-- 5. 색상 선택 -->
+        <button
+          type="button"
+          class="draw-tool-btn"
+          class:active={isColorPickerOpen}
+          onclick={() => (isColorPickerOpen = !isColorPickerOpen)}
+          title="색상 및 굵기 선택"
+        >
+          <span
+            class="draw-color-indicator"
+            style="background-color: {drawColor};"
+          ></span>
+          <span class="draw-tool-label">색상</span>
+        </button>
+      </div>
+    </div>
+  {/if}
+
   {#if isReadingMode.value && isEPubLoaded}
     <div
       class="center_contents button_panel"
@@ -2235,6 +3424,14 @@
           class="button_style"
           onclick={NextPageBtn}>다음</button
         >
+        <button
+          transition:button_anim
+          class="button_style"
+          class:draw_active_btn={isDrawingMode}
+          onclick={toggleDrawingMode}
+        >
+          {isDrawingMode ? "완료" : "그리기"}
+        </button>
       {/if}
     </div>
   {/if}
@@ -2402,6 +3599,171 @@
     color: #ffffff;
     font-weight: 600;
     font-size: 14px;
+    cursor: pointer;
+  }
+
+  .draw_active_btn {
+    background-color: #0a84ff !important;
+    color: #ffffff !important;
+    border-color: #ffffff !important;
+    font-weight: 700;
+  }
+
+  /* 🌟 우측 세로형 그리기 UI 패널 스타일 (works/voidDraw_1793792129657.webp) */
+  .draw-ui-wrapper {
+    position: absolute;
+    right: 16px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    pointer-events: auto;
+    user-select: none;
+  }
+
+  .draw-ui-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+    background: rgba(24, 24, 28, 0.78);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1.5px solid rgba(255, 255, 255, 0.22);
+    border-radius: 18px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  }
+
+  .draw-tool-btn {
+    width: 54px;
+    height: 54px;
+    border-radius: 12px;
+    border: 1.5px solid rgba(255, 255, 255, 0.16);
+    background: rgba(255, 255, 255, 0.08);
+    color: #ffffff;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    cursor: pointer;
+    padding: 4px;
+    transition:
+      background 0.15s ease,
+      border-color 0.15s ease,
+      transform 0.1s ease;
+  }
+
+  .draw-tool-btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.16);
+  }
+
+  .draw-tool-btn:active:not(:disabled) {
+    transform: scale(0.95);
+  }
+
+  .draw-tool-btn.active {
+    background: rgba(10, 132, 255, 0.35);
+    border-color: #0a84ff;
+    box-shadow: 0 0 12px rgba(10, 132, 255, 0.45);
+  }
+
+  .draw-tool-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+
+  .draw-tool-icon {
+    font-size: 18px;
+    line-height: 1;
+  }
+
+  .draw-tool-label {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: -0.2px;
+  }
+
+  .draw-color-indicator {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    border: 2px solid #ffffff;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+  }
+
+  .draw-color-popover {
+    background: rgba(24, 24, 28, 0.92);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 16px;
+    padding: 14px;
+    width: 176px;
+    color: #ffffff;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  }
+
+  .draw-popover-title {
+    font-size: 12px;
+    font-weight: 700;
+    color: rgba(255, 255, 255, 0.85);
+  }
+
+  .draw-swatch-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+  }
+
+  .draw-swatch-btn {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    border: 2px solid rgba(255, 255, 255, 0.25);
+    cursor: pointer;
+    padding: 0;
+    transition: transform 0.12s ease;
+  }
+
+  .draw-swatch-btn.active {
+    border-color: #ffffff;
+    transform: scale(1.1);
+    box-shadow: 0 0 8px rgba(255, 255, 255, 0.6);
+  }
+
+  .draw-custom-color-row,
+  .draw-size-row {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 12px;
+    color: rgba(255, 255, 255, 0.8);
+  }
+
+  .draw-custom-color-row {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .draw-custom-color-row input[type="color"] {
+    width: 36px;
+    height: 26px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    cursor: pointer;
+    padding: 0;
+  }
+
+  .draw-size-row input[type="range"] {
+    width: 100%;
+    accent-color: #0a84ff;
     cursor: pointer;
   }
 </style>

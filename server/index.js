@@ -426,6 +426,82 @@ app.get('/api/books/:id/epub', optionalAuthenticateToken, (req, res) => {
     }
 });
 
+// 7. 도서 페이지별 따라그리기(커브 스트로크) JSON 조회 및 저장 API
+function getDrawingFilePath(bookId, user) {
+    const safeBookId = String(bookId).replace(/[^a-zA-Z0-9_-]/g, '');
+    const safeUserKey = user && user.id ? `user_${String(user.id).replace(/[^a-zA-Z0-9_-]/g, '')}` : 'guest';
+    const dirPath = path.join(__dirname, 'public', 'assets', 'books', safeBookId, 'drawings');
+    if (!fs.existsSync(dirPath)) {
+        fs.mkdirSync(dirPath, { recursive: true });
+    }
+    return path.join(dirPath, `${safeUserKey}.json`);
+}
+
+app.get('/api/books/:id/drawings', optionalAuthenticateToken, (req, res) => {
+    const bookId = req.params.id;
+    try {
+        const filePath = getDrawingFilePath(bookId, req.user);
+        if (!fs.existsSync(filePath)) {
+            return res.json({ bookId, pages: {} });
+        }
+        const raw = fs.readFileSync(filePath, 'utf-8');
+        const data = JSON.parse(raw);
+        res.json({
+            bookId,
+            pages: data.pages || {},
+            updatedAt: data.updatedAt || null
+        });
+    } catch (err) {
+        console.error('그리기 JSON 로드 실패:', err);
+        res.status(500).json({ error: '그리기 데이터를 불러오지 못했습니다.' });
+    }
+});
+
+app.post('/api/books/:id/drawings', optionalAuthenticateToken, (req, res) => {
+    const bookId = req.params.id;
+    const { pageIndex, strokes, pages } = req.body || {};
+
+    try {
+        const filePath = getDrawingFilePath(bookId, req.user);
+        let existing = { bookId, pages: {}, updatedAt: null };
+        if (fs.existsSync(filePath)) {
+            try {
+                existing = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+                if (!existing.pages || typeof existing.pages !== 'object') {
+                    existing.pages = {};
+                }
+            } catch {
+                existing = { bookId, pages: {}, updatedAt: null };
+            }
+        }
+
+        if (pages && typeof pages === 'object') {
+            for (const [k, v] of Object.entries(pages)) {
+                if (Array.isArray(v)) {
+                    existing.pages[String(k)] = v;
+                }
+            }
+        } else if (pageIndex !== undefined && Array.isArray(strokes)) {
+            existing.pages[String(pageIndex)] = strokes;
+        } else {
+            return res.status(400).json({ error: '유효한 그리기 데이터(pageIndex/strokes 또는 pages)가 필요합니다.' });
+        }
+
+        existing.updatedAt = new Date().toISOString();
+        fs.writeFileSync(filePath, JSON.stringify(existing), 'utf-8');
+
+        res.json({
+            message: '그리기 데이터가 저장되었습니다.',
+            bookId,
+            pages: existing.pages,
+            updatedAt: existing.updatedAt
+        });
+    } catch (err) {
+        console.error('그리기 JSON 저장 실패:', err);
+        res.status(500).json({ error: '그리기 데이터 저장에 실패했습니다.' });
+    }
+});
+
 // -------------------------------------------------------------
 // [결제 API - PortOne V2 연동 및 사후 검증]
 // -------------------------------------------------------------
