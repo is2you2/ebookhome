@@ -4,126 +4,97 @@ const express = require('express');
 const cors = require('cors');
 const path = require('node:path');
 const fs = require('node:fs');
-const { DatabaseSync } = require('node:sqlite');
 const multer = require('multer');
+const JSZip = require('jszip');
+
+const { db } = require('./db');
 const {
     hashPassword,
     verifyPassword,
     generateToken,
     verifyToken,
-    authenticateToken
+    authenticateToken,
+    optionalAuthenticateToken
 } = require('./auth');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const DB_PATH = path.join(process.cwd(), 'shop.db');
-const db = new DatabaseSync(DB_PATH);
+const PORTONE_API_SECRET = process.env.PORTONE_API_SECRET;
 
 app.use(express.json());
 app.use(cors());
 
-// 정적 자산 및 업로드 디렉토리 서빙
+// -------------------------------------------------------------
+// [미들웨어] 트래커/요청 빈도 제한 (Rate Limiting)
+// 1분에 60회 초과 요청 시 10분간 차단 (node.treemaker el_1790836767451)
+// -------------------------------------------------------------
+const rateLimitMap = new Map();
+function rateLimitTracker(req, res, next) {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const windowMs = 60 * 1000;             // 1분
+    const blockDurationMs = 10 * 60 * 1000; // 10분 차단
+
+    let record = rateLimitMap.get(ip);
+    if (!record) {
+        record = { count: 1, windowStart: now, blockedUntil: 0 };
+        rateLimitMap.set(ip, record);
+        return next();
+    }
+
+    if (record.blockedUntil > now) {
+        const remainingSec = Math.ceil((record.blockedUntil - now) / 1000);
+        return res.status(429).json({
+            error: `요청 한도를 초과했습니다. ${remainingSec}초 후 다시 시도해 주세요.`
+        });
+    }
+
+    if (now - record.windowStart > windowMs) {
+        record.count = 1;
+        record.windowStart = now;
+        record.blockedUntil = 0;
+    } else {
+        record.count += 1;
+        if (record.count > 60) {
+            record.blockedUntil = now + blockDurationMs;
+            return res.status(429).json({
+                error: '1분에 60회 이상 요청이 감지되어 10분간 요청이 차단되었습니다.'
+            });
+        }
+    }
+    next();
+}
+app.use(rateLimitTracker);
+
+// 주기적으로 만료된 IP 레이트 리미트 기록 정리 (메모리 누수 방지)
+setInterval(() => {
+    const now = Date.now();
+    for (const [ip, rec] of rateLimitMap.entries()) {
+        if (rec.blockedUntil < now && now - rec.windowStart > 60 * 1000) {
+            rateLimitMap.delete(ip);
+        }
+    }
+}, 5 * 60 * 1000);
+
+// -------------------------------------------------------------
+// 정적 자산 서빙 및 원본 EPUB 보호 미들웨어
+// 표지 및 맛보기는 공개 서빙, 원본 book.epub는 직접 정적 접근 차단
+// -------------------------------------------------------------
 const UPLOAD_ROOT = path.join(process.cwd(), 'public', 'assets', 'books');
 if (!fs.existsSync(UPLOAD_ROOT)) fs.mkdirSync(UPLOAD_ROOT, { recursive: true });
-app.use('/assets', express.static(path.join(process.cwd(), 'public', 'assets')));
 
-db.exec(`
-  PRAGMA journal_mode = WAL;
-  PRAGMA foreign_keys = ON;
-`);
-
-app.use('/assets', express.static(path.join(process.cwd(), 'public', 'assets')));
-
-app.use(
-    '/assets',
-    express.static(path.join(process.cwd(), 'public', 'assets'), {
-        setHeaders: (res) => {
-            res.setHeader('Access-Control-Allow-Origin', '*');
-            res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
-        }
-    })
-);
-
-// -------------------------------------------------------------
-// 데이터베이스 스키마 정의
-// -------------------------------------------------------------
-db.exec(`
-  -- 관리자 테이블 (일반 회원과 완전 격리)
-  CREATE TABLE IF NOT EXISTS admins (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    login_id TEXT UNIQUE NOT NULL,
-    password_hash TEXT NOT NULL,
-    salt TEXT NOT NULL,
-    name TEXT NOT NULL,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-  );
-
-  -- 일반 회원 테이블
-  CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    email TEXT UNIQUE,
-    password_hash TEXT,
-    salt TEXT,
-    is_active INTEGER DEFAULT 1,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-  );
-
-  -- 도서 테이블 (정식 EPUB 및 5페이지 맛보기 파일 분리 지원)
-  CREATE TABLE IF NOT EXISTS books (
-    id TEXT PRIMARY KEY,
-    title TEXT NOT NULL,
-    author TEXT NOT NULL,
-    publisher TEXT,
-    price INTEGER NOT NULL DEFAULT 0,
-    original_price INTEGER,
-    desc TEXT,
-    description_url TEXT,
-    thumbnail TEXT NOT NULL,
-    video_thumbnail TEXT,
-    epub_url TEXT NOT NULL,
-    preview_epub_url TEXT,
-    is_active INTEGER DEFAULT 1,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-  );
-
-  CREATE TABLE IF NOT EXISTS payments (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    payment_id TEXT UNIQUE NOT NULL,
-    user_id INTEGER,
-    book_id TEXT NOT NULL,
-    amount INTEGER NOT NULL,
-    currency TEXT DEFAULT 'KRW',
-    status TEXT NOT NULL,
-    pay_method TEXT,
-    receipt_url TEXT,
-    raw_data TEXT,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (book_id) REFERENCES books (id),
-    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL
-  );
-
-  CREATE TABLE IF NOT EXISTS user_books (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id INTEGER NOT NULL,
-    book_id TEXT NOT NULL,
-    payment_id TEXT,
-    purchased_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
-    FOREIGN KEY (book_id) REFERENCES books (id) ON DELETE CASCADE,
-    UNIQUE(user_id, book_id)
-  );
-`);
-
-// 기본 관리자 계정 시딩 (admin / admin1234!)
-(async () => {
-    const adminCheck = db.prepare('SELECT id FROM admins LIMIT 1').get();
-    if (!adminCheck) {
-        const { salt, hash } = await hashPassword('admin1234!');
-        db.prepare('INSERT INTO admins (login_id, password_hash, salt, name) VALUES (?, ?, ?, ?)')
-            .run('admin', hash, salt, '최고관리자');
-        console.log('초기 관리자 계정이 생성되었습니다: admin / admin1234!');
+app.use('/assets', (req, res, next) => {
+    // 원본 book.epub 직접 접근 시 보안 차단 (전용 스트리밍 API 사용 유도)
+    if (req.path.endsWith('/book.epub') || req.path.endsWith('book.epub')) {
+        return res.status(403).json({ error: '정식 도서는 구매 후 스트리밍 API를 통해 이용해 주세요.' });
     }
-})();
+    next();
+}, express.static(path.join(process.cwd(), 'public', 'assets'), {
+    setHeaders: (res) => {
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+    }
+}));
 
 // -------------------------------------------------------------
 // 관리자 인가 미들웨어
@@ -165,6 +136,329 @@ const storage = multer.diskStorage({
     }
 });
 
+// 1x1 크기의 백색 JPEG 바이너리 (5페이지 이후 치환용 더미)
+const BLANK_DUMMY_IMAGE = Buffer.from(
+    '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=',
+    'base64'
+);
+
+const uploadBookFiles = multer({
+    storage,
+    limits: { fileSize: 300 * 1024 * 1024 }
+}).fields([
+    { name: 'epub_file', maxCount: 1 },
+    { name: 'video_thumbnail', maxCount: 1 },
+    { name: 'desc_file', maxCount: 1 }
+]);
+
+// -------------------------------------------------------------
+// [사용자 인증 API] (회원가입, 로그인, 소셜인증, 세션검증)
+// -------------------------------------------------------------
+
+// 1. 회원가입
+app.post('/api/signup', async (req, res) => {
+    const { email, password, name } = req.body;
+    if (!email || !password) {
+        return res.status(400).json({ error: '이메일과 비밀번호는 필수 입력 항목입니다.' });
+    }
+    if (password.length < 6) {
+        return res.status(400).json({ error: '비밀번호는 최소 6자 이상이어야 합니다.' });
+    }
+
+    try {
+        const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+        if (existing) {
+            return res.status(409).json({ error: '이미 사용 중인 이메일 주소입니다.' });
+        }
+
+        const { salt, hash } = await hashPassword(password);
+        const result = db.prepare(
+            'INSERT INTO users (email, password_hash, salt, name, provider) VALUES (?, ?, ?, ?, ?)'
+        ).run(email, hash, salt, name || email.split('@')[0], 'local');
+
+        const userId = Number(result.lastInsertRowid);
+        const token = generateToken({ id: userId, email });
+
+        res.status(201).json({
+            success: true,
+            message: '회원가입이 완료되었습니다.',
+            token,
+            user: { id: userId, email, name: name || email.split('@')[0] }
+        });
+    } catch (err) {
+        console.error('회원가입 에러:', err);
+        res.status(500).json({ error: '회원가입 처리 중 서버 오류가 발생했습니다.' });
+    }
+});
+
+// 2. 이메일 로그인
+app.post('/api/login', async (req, res) => {
+    const { email, password } = req.body;
+    if (!email || !password) {
+        return res.status(400).json({ error: '이메일과 비밀번호를 입력해 주세요.' });
+    }
+
+    try {
+        const user = db.prepare('SELECT * FROM users WHERE email = ? AND is_active = 1').get(email);
+        if (!user || !user.password_hash || !user.salt) {
+            return res.status(401).json({ error: '이메일 또는 비밀번호가 일치하지 않습니다.' });
+        }
+
+        const isValid = await verifyPassword(password, user.salt, user.password_hash);
+        if (!isValid) {
+            return res.status(401).json({ error: '이메일 또는 비밀번호가 일치하지 않습니다.' });
+        }
+
+        const token = generateToken({ id: user.id, email: user.email });
+        res.json({
+            success: true,
+            token,
+            user: { id: user.id, email: user.email, name: user.name }
+        });
+    } catch (err) {
+        console.error('로그인 에러:', err);
+        res.status(500).json({ error: '로그인 처리 중 서버 오류가 발생했습니다.' });
+    }
+});
+
+// 3. 소셜 로그인 (카카오 등)
+app.post('/api/auth/social', async (req, res) => {
+    const { provider, providerId, email, name } = req.body;
+    if (!provider || !providerId) {
+        return res.status(400).json({ error: '소셜 로그인 정보가 부족합니다.' });
+    }
+
+    try {
+        let user = db.prepare('SELECT * FROM users WHERE provider = ? AND provider_id = ?').get(provider, providerId);
+        if (!user) {
+            const fallbackEmail = email || `${provider}_${providerId}@social.ebook`;
+            const result = db.prepare(
+                'INSERT INTO users (email, provider, provider_id, name) VALUES (?, ?, ?, ?)'
+            ).run(fallbackEmail, provider, providerId, name || `${provider} 사용자`);
+            user = { id: Number(result.lastInsertRowid), email: fallbackEmail, name: name || `${provider} 사용자` };
+        }
+
+        const token = generateToken({ id: user.id, email: user.email });
+        res.json({
+            success: true,
+            token,
+            user: { id: user.id, email: user.email, name: user.name }
+        });
+    } catch (err) {
+        console.error('소셜 로그인 에러:', err);
+        res.status(500).json({ error: '소셜 인증 처리 실패' });
+    }
+});
+
+// 4. 내 정보 조회 (세션 확인)
+app.get('/api/users/me', authenticateToken, (req, res) => {
+    try {
+        const user = db.prepare('SELECT id, email, name, created_at FROM users WHERE id = ?').get(req.user.id);
+        if (!user) return res.status(404).json({ error: '사용자를 찾을 수 없습니다.' });
+        res.json(user);
+    } catch (err) {
+        res.status(500).json({ error: '내 정보 조회 오류' });
+    }
+});
+
+// -------------------------------------------------------------
+// [스토어 및 내 서재 도서 API]
+// -------------------------------------------------------------
+
+// 1. 스토어 공개용 도서 목록
+app.get('/api/books', (req, res) => {
+    try {
+        const books = db.prepare(`
+            SELECT id, title, author, publisher, price, original_price, desc,
+                   description_url, thumbnail, video_thumbnail, epub_url, preview_epub_url
+            FROM books
+            WHERE is_active = 1
+            ORDER BY created_at DESC
+        `).all();
+        res.json(books);
+    } catch (err) {
+        console.error('스토어 도서 목록 조회 에러:', err);
+        res.status(500).json({ error: '스토어 도서 목록 조회 실패' });
+    }
+});
+
+// 2. 단건 도서 상세 정보
+app.get('/api/books/:id', (req, res) => {
+    try {
+        const book = db.prepare('SELECT * FROM books WHERE id = ? AND is_active = 1').get(req.params.id);
+        if (!book) return res.status(404).json({ error: '도서를 찾을 수 없습니다.' });
+        res.json(book);
+    } catch (err) {
+        res.status(500).json({ error: '도서 조회 오류' });
+    }
+});
+
+// 3. 내 서재 소장 도서 목록 조회 (Bearer 토큰 필요)
+app.get('/api/users/me/books', authenticateToken, (req, res) => {
+    try {
+        const books = db.prepare(`
+            SELECT b.id, b.title, b.author, b.publisher, b.price, b.desc,
+                   b.description_url, b.thumbnail, b.video_thumbnail, b.epub_url,
+                   b.preview_epub_url, ub.purchased_at, ub.payment_id
+            FROM books b
+            INNER JOIN user_books ub ON b.id = ub.book_id
+            WHERE ub.user_id = ?
+            ORDER BY ub.purchased_at DESC
+        `).all(req.user.id);
+        res.json(books);
+    } catch (err) {
+        console.error('내 서재 도서 목록 조회 에러:', err);
+        res.status(500).json({ error: '내 서재 도서 목록 조회 실패' });
+    }
+});
+
+// 4. 원본 EPUB 안전 스트리밍 전송 (구매 여부 검증 미들웨어 적용)
+app.get('/api/books/:id/epub', optionalAuthenticateToken, (req, res) => {
+    const bookId = req.params.id;
+    try {
+        const book = db.prepare('SELECT id, epub_url, preview_epub_url FROM books WHERE id = ?').get(bookId);
+        if (!book) return res.status(404).json({ error: '도서를 찾을 수 없습니다.' });
+
+        let isPurchased = false;
+        if (req.user && req.user.id) {
+            const owned = db.prepare('SELECT id FROM user_books WHERE user_id = ? AND book_id = ?').get(req.user.id, bookId);
+            if (owned) isPurchased = true;
+        }
+
+        // 구매자이면 정식 EPUB, 미구매자이면 맛보기 EPUB 파일 경로 지정
+        const targetRel = isPurchased ? book.epub_url : (book.preview_epub_url || book.epub_url);
+        const fullPath = path.join(process.cwd(), 'public', targetRel);
+
+        if (!fs.existsSync(fullPath)) {
+            return res.status(404).json({ error: '도서 파일이 존재하지 않습니다.' });
+        }
+
+        const stat = fs.statSync(fullPath);
+        res.writeHead(200, {
+            'Content-Type': 'application/epub+zip',
+            'Content-Length': stat.size,
+            'Content-Disposition': `inline; filename="${bookId}.epub"`,
+            'Cache-Control': isPurchased ? 'private, no-cache' : 'public, max-age=3600',
+            'X-Book-Purchased': isPurchased ? 'true' : 'false'
+        });
+
+        const readStream = fs.createReadStream(fullPath);
+        readStream.pipe(res);
+    } catch (err) {
+        console.error('EPUB 스트리밍 실패:', err);
+        res.status(500).json({ error: '도서 스트리밍 전송 실패' });
+    }
+});
+
+// -------------------------------------------------------------
+// [결제 API - PortOne V2 연동 및 사후 검증]
+// -------------------------------------------------------------
+app.post('/api/payments/complete', authenticateToken, async (req, res) => {
+    const { paymentId, bookId } = req.body;
+    if (!paymentId || !bookId) {
+        return res.status(400).json({ error: '결제 식별자(paymentId)와 도서 식별자(bookId)가 필요합니다.' });
+    }
+
+    try {
+        // 도서 가격 정보 조회
+        const book = db.prepare('SELECT id, title, price FROM books WHERE id = ?').get(bookId);
+        if (!book) return res.status(404).json({ error: '결제 대상 도서를 찾을 수 없습니다.' });
+
+        let verifiedPayment = null;
+
+        // PortOne V2 API Secret이 설정된 경우 REST API를 통해 결제 무결성 교차 검증
+        if (PORTONE_API_SECRET && PORTONE_API_SECRET !== 'your_portone_v2_api_secret_here') {
+            const portOneRes = await fetch(`https://api.portone.io/payments/${encodeURIComponent(paymentId)}`, {
+                method: 'GET',
+                headers: {
+                    'Authorization': `PortOne ${PORTONE_API_SECRET}`,
+                    'Content-Type': 'application/json'
+                }
+            });
+
+            if (!portOneRes.ok) {
+                const errBody = await portOneRes.text();
+                console.error('포트원 결제 조회 실패:', errBody);
+                return res.status(400).json({ error: '포트원 결제 내역 조회에 실패했습니다.' });
+            }
+
+            verifiedPayment = await portOneRes.json();
+
+            // 1. 결제 상태 검증 (PAID 여부)
+            if (verifiedPayment.status !== 'PAID') {
+                return res.status(400).json({ error: `결제가 완료되지 않았습니다. 상태: ${verifiedPayment.status}` });
+            }
+
+            // 2. 결제 금액 무결성 검증 (위변조 방어)
+            const paidAmount = verifiedPayment.amount ? verifiedPayment.amount.total : null;
+            if (paidAmount !== book.price) {
+                console.error(`결제 금액 불일치 위변조 의심: 요청가격 ${book.price}, 실제결제 ${paidAmount}`);
+                return res.status(400).json({ error: '결제 금액이 도서 정가와 일치하지 않습니다.' });
+            }
+        } else {
+            // 개발/테스트 폴백
+            console.warn('⚠️ PORTONE_API_SECRET이 설정되지 않아 모의 검증 모드로 진행합니다.');
+            verifiedPayment = {
+                id: paymentId,
+                status: 'PAID',
+                amount: { total: book.price },
+                method: { type: 'CARD' }
+            };
+        }
+
+        // 트랜잭션 기록: 결제 내역 저장 및 내 서재 도서 소장 권한 지급
+        const amount = verifiedPayment.amount?.total || book.price;
+        const payMethod = verifiedPayment.method?.type || 'CARD';
+
+        db.prepare(`
+            INSERT INTO payments (payment_id, user_id, book_id, amount, currency, status, pay_method, raw_data)
+            VALUES (?, ?, ?, ?, 'KRW', 'PAID', ?, ?)
+            ON CONFLICT(payment_id) DO UPDATE SET status='PAID'
+        `).run(paymentId, req.user.id, bookId, amount, payMethod, JSON.stringify(verifiedPayment));
+
+        db.prepare(`
+            INSERT OR IGNORE INTO user_books (user_id, book_id, payment_id)
+            VALUES (?, ?, ?)
+        `).run(req.user.id, bookId, paymentId);
+
+        res.json({
+            success: true,
+            message: `'${book.title}' 결제 검증 완료 및 내 서재 지급이 완료되었습니다.`,
+            paymentId,
+            bookId
+        });
+    } catch (err) {
+        console.error('결제 검증 오류:', err);
+        res.status(500).json({ error: `결제 검증 처리 실패: ${err.message}` });
+    }
+});
+
+// 내 결제 영수증/내역 조회
+app.get('/api/payments/my', authenticateToken, (req, res) => {
+    try {
+        const payments = db.prepare(`
+            SELECT p.*, b.title as book_title, b.thumbnail
+            FROM payments p
+            LEFT JOIN books b ON p.book_id = b.id
+            WHERE p.user_id = ?
+            ORDER BY p.created_at DESC
+        `).all(req.user.id);
+        res.json(payments);
+    } catch (err) {
+        res.status(500).json({ error: '결제 내역 조회 오류' });
+    }
+});
+
+// -------------------------------------------------------------
+// [통계 및 방문 분석 API]
+// -------------------------------------------------------------
+app.post('/api/analytics/visit', (req, res) => {
+    res.json({ success: true });
+});
+app.post('/api/analytics/duration', (req, res) => {
+    res.json({ success: true });
+});
+
 // -------------------------------------------------------------
 // [관리자 API] 1. 인증 및 세션
 // -------------------------------------------------------------
@@ -179,7 +473,6 @@ app.post('/api/admin/login', async (req, res) => {
         const isValid = await verifyPassword(password, admin.salt, admin.password_hash);
         if (!isValid) return res.status(401).json({ error: '관리자 계정 정보가 일치하지 않습니다.' });
 
-        // 관리자 전용 세션 (8시간)
         const token = generateToken({ id: admin.id, loginId: admin.login_id, name: admin.name, role: 'admin' }, 8 * 3600);
         res.json({ success: true, token, admin: { id: admin.id, loginId: admin.login_id, name: admin.name } });
     } catch (err) {
@@ -206,26 +499,9 @@ app.post('/api/admin/change-password', authenticateAdmin, async (req, res) => {
     }
 });
 
-// server/index.js 내부 도서 업로드 라우트 수정
-
-const JSZip = require('jszip');
-
-// 1x1 크기의 초소형 백색 JPEG 바이너리 (5페이지 이후 치환용 더미)
-const BLANK_DUMMY_IMAGE = Buffer.from(
-    '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=',
-    'base64'
-);
-
-// 🌟 Multer 필드 단순화: 표지/맛보기 제거 -> EPUB 원본, 비디오(선택), 소개글(선택)만 수신
-const uploadBookFiles = multer({
-    storage,
-    limits: { fileSize: 300 * 1024 * 1024 }
-}).fields([
-    { name: 'epub_file', maxCount: 1 },
-    { name: 'video_thumbnail', maxCount: 1 },
-    { name: 'desc_file', maxCount: 1 }
-]);
-
+// -------------------------------------------------------------
+// [관리자 API] 2. 도서 관리 (JSZip 자동 가공 파이프라인 단일 버전 유지)
+// -------------------------------------------------------------
 app.post('/api/admin/books', authenticateAdmin, (req, res) => {
     uploadBookFiles(req, res, async (err) => {
         if (err) return res.status(400).json({ error: `파일 업로드 실패: ${err.message}` });
@@ -252,12 +528,11 @@ app.post('/api/admin/books', authenticateAdmin, (req, res) => {
         let previewRel = `assets/books/${bookId}/preview.epub`;
 
         try {
-            // 🌟 원본 EPUB이 새로 업로드된 경우 자동 가공 파이프라인 수행
+            // 원본 EPUB 업로드 시 표지 추출 및 5페이지 이후 더미 치환 파이프라인
             if (epubFileObj) {
                 const epubBuffer = fs.readFileSync(epubFileObj.path);
                 const zip = await JSZip.loadAsync(epubBuffer);
 
-                // 이미지 파일 추출 및 정렬
                 const imagePaths = Object.keys(zip.files)
                     .filter((p) => !zip.files[p].dir && /\.(jpg|jpeg|png|webp)$/i.test(p))
                     .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
@@ -266,11 +541,11 @@ app.post('/api/admin/books', authenticateAdmin, (req, res) => {
                     throw new Error('EPUB 내부에 이미지 파일이 존재하지 않습니다.');
                 }
 
-                // 1. [표지 자동 생성] 첫 번째 페이지 이미지를 추출하여 thumbnail.jpg로 저장
+                // 1. 표지 자동 생성 (첫 장)
                 const firstImageBuffer = await zip.file(imagePaths[0]).async('nodebuffer');
                 fs.writeFileSync(path.join(bookDir, 'thumbnail.jpg'), firstImageBuffer);
 
-                // 2. [5페이지 맛보기 자동 생성] 5페이지(인덱스 5) 이후 이미지를 1x1 백색 더미로 치환
+                // 2. 5페이지 맛보기 생성 (5페이지 이후 1x1 백색 더미 치환)
                 const previewZip = await JSZip.loadAsync(epubBuffer);
                 for (let i = 5; i < imagePaths.length; i++) {
                     previewZip.file(imagePaths[i], BLANK_DUMMY_IMAGE);
@@ -284,7 +559,6 @@ app.post('/api/admin/books', authenticateAdmin, (req, res) => {
                 fs.writeFileSync(path.join(bookDir, 'preview.epub'), previewBuffer);
             }
 
-            // DB 등록 및 갱신
             db.prepare(`
                 INSERT INTO books (id, title, author, publisher, price, original_price, desc, description_url, thumbnail, video_thumbnail, epub_url, preview_epub_url)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -314,74 +588,12 @@ app.post('/api/admin/books', authenticateAdmin, (req, res) => {
     });
 });
 
-app.post('/api/admin/books', authenticateAdmin, (req, res) => {
-    uploadBookFiles(req, res, async (err) => {
-        if (err) return res.status(400).json({ error: `파일 업로드 실패: ${err.message}` });
-
-        const { id, title, author, publisher, price, original_price, desc } = req.body;
-        const bookId = req.uploadedBookId || id;
-
-        if (!bookId || !title || !author) {
-            return res.status(400).json({ error: '도서 식별자, 제목, 저자는 필수 항목입니다.' });
-        }
-
-        const files = req.files || {};
-        const thumbnailRel = files['thumbnail'] ? `assets/books/${bookId}/${files['thumbnail'][0].filename}` : req.body.thumbnail || '';
-        const videoRel = files['video_thumbnail'] ? `assets/books/${bookId}/${files['video_thumbnail'][0].filename}` : null;
-        const descRel = files['desc_file'] ? `assets/books/${bookId}/${files['desc_file'][0].filename}` : null;
-        const epubRel = files['epub_file'] ? `assets/books/${bookId}/${files['epub_file'][0].filename}` : req.body.epub_url || '';
-        const previewRel = files['preview_epub_file'] ? `assets/books/${bookId}/${files['preview_epub_file'][0].filename}` : null;
-
-        try {
-            db.prepare(`
-                INSERT INTO books (id, title, author, publisher, price, original_price, desc, description_url, thumbnail, video_thumbnail, epub_url, preview_epub_url)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    title=excluded.title, author=excluded.author, publisher=excluded.publisher,
-                    price=excluded.price, original_price=excluded.original_price, desc=excluded.desc,
-                    description_url=COALESCE(excluded.description_url, books.description_url),
-                    thumbnail=COALESCE(excluded.thumbnail, books.thumbnail),
-                    video_thumbnail=COALESCE(excluded.video_thumbnail, books.video_thumbnail),
-                    epub_url=COALESCE(excluded.epub_url, books.epub_url),
-                    preview_epub_url=COALESCE(excluded.preview_epub_url, books.preview_epub_url)
-            `).run(
-                bookId, title, author, publisher || '', Number(price) || 0,
-                original_price ? Number(original_price) : null, desc || '', descRel,
-                thumbnailRel, videoRel, epubRel, previewRel
-            );
-
-            res.json({ success: true, message: '도서가 등록/갱신되었습니다.', bookId });
-        } catch (dbErr) {
-            res.status(500).json({ error: `도서 저장 오류: ${dbErr.message}` });
-        }
-    });
-});
-
-// 🌟 1. 관리자 전용 전체 도서 목록 (비공개/숨김 도서 포함)
 app.get('/api/admin/books', authenticateAdmin, (req, res) => {
     try {
         const books = db.prepare('SELECT * FROM books ORDER BY created_at DESC').all();
         res.json(books);
     } catch (err) {
-        console.error('관리자 도서 목록 조회 에러:', err);
-        res.status(500).json({ error: '도서 목록 조회 중 데이터베이스 오류가 발생했습니다.' });
-    }
-});
-
-// 🌟 2. 스토어 공개용 도서 목록 (판매 중인 도서만 반환)
-app.get('/api/books', (req, res) => {
-    try {
-        const books = db.prepare(`
-            SELECT id, title, author, publisher, price, original_price, desc,
-                   description_url, thumbnail, video_thumbnail, epub_url, preview_epub_url
-            FROM books
-            WHERE is_active = 1
-            ORDER BY created_at DESC
-        `).all();
-        res.json(books);
-    } catch (err) {
-        console.error('스토어 도서 목록 조회 에러:', err);
-        res.status(500).json({ error: '스토어 도서 목록 조회 실패' });
+        res.status(500).json({ error: '도서 목록 조회 중 데이터베이스 오류' });
     }
 });
 
@@ -433,7 +645,7 @@ app.get('/api/admin/payments', authenticateAdmin, (req, res) => {
 app.get('/api/admin/users', authenticateAdmin, (req, res) => {
     try {
         const users = db.prepare(`
-            SELECT u.id, u.email, u.is_active, u.created_at,
+            SELECT u.id, u.email, u.name, u.is_active, u.created_at,
                    COUNT(ub.id) as owned_book_count
             FROM users u
             LEFT JOIN user_books ub ON u.id = ub.user_id

@@ -1,0 +1,584 @@
+{
+  "nodes": [
+    {
+      "id": "story_1790834494380",
+      "type": "story",
+      "x": 0,
+      "y": 160,
+      "title": "로그인 화면",
+      "content": "사용자가 첫 페이지에서 로그인\n\n로그인 절차 구성 필요",
+      "order": 1
+    },
+    {
+      "id": "story_1790834532987",
+      "type": "story",
+      "x": 0,
+      "y": 320,
+      "title": "보유 책 탭",
+      "content": "사용자가 이미 구매한 책 표시",
+      "order": 2
+    },
+    {
+      "id": "story_1790834574827",
+      "type": "story",
+      "x": 0,
+      "y": 0,
+      "title": "책 리스트 탭",
+      "content": "온라인 매장에서 구매할 수 있는 모든 책 표시",
+      "order": 0
+    },
+    {
+      "id": "story_1790834609418",
+      "type": "story",
+      "x": 0,
+      "y": 800,
+      "title": "사용자 설정 페이지",
+      "content": "사용자 정보 변경, 로그인 설정에 따라 상이할 수 있음, 로그아웃",
+      "order": 5
+    },
+    {
+      "id": "el_1790834726323",
+      "type": "element",
+      "x": 61.00238942046104,
+      "y": -166.73616996750658,
+      "name": "로그인 방식",
+      "elType": "개념도",
+      "description": "이메일/비밀번호 조합 또는 카카오 로그인 구현",
+      "order": 0
+    },
+    {
+      "id": "el_1790834799679",
+      "type": "element",
+      "x": 142.62868803338702,
+      "y": -32.17824050735422,
+      "name": "결제 기록 필요",
+      "elType": "개념도",
+      "description": "사용자마다 보유한 책을 알 수 있으려면 사용자별 구분이 가능해야하므로 회원/로그인 개념을 필요로 합니다",
+      "order": 0
+    },
+    {
+      "id": "el_1790834886321",
+      "type": "element",
+      "x": 181.92426656753167,
+      "y": 328.01630052328636,
+      "name": "책 리스트 불러오기",
+      "elType": "서버API",
+      "description": "페이지네이션으로 순차적으로 불러오기",
+      "order": 0
+    },
+    {
+      "id": "el_1790834948828",
+      "type": "element",
+      "x": 178.20767171632548,
+      "y": 145.62353862788194,
+      "name": "사용자 책 리스트 불러오기",
+      "elType": "서버API",
+      "description": "로그인한 사용자 정보로 필터된 구매된 책 리스트 페이지네이션으로 수집",
+      "order": 0
+    },
+    {
+      "id": "el_1790834974905",
+      "type": "element",
+      "x": 355.85463867341673,
+      "y": 225.3440726481835,
+      "name": "index.js",
+      "elType": "서버파일",
+      "description": "api 를 모아둔 파일, 노드 서버 기본 구성 등이 같이 포함된 index.js 파일입니다. db.ts 등을 불러와 서버 행동의 중심지 역할을 수행합니다",
+      "order": 0
+    },
+    {
+      "id": "el_1790835590388",
+      "type": "element",
+      "x": 520.5142521357745,
+      "y": 228.85666332398887,
+      "name": "db.js",
+      "elType": "서버파일",
+      "description": "초기 SQLite DB 설정, WAL 모드 및 chmod 600 보안 설정, 스키마 마이그레이션(admins, users, books, payments, user_books) 및 초기 관리자 시딩 모듈",
+      "order": 0
+    },
+    {
+      "id": "el_1790835860737",
+      "type": "element",
+      "x": 467.1492841422255,
+      "y": 65.52558962651375,
+      "name": "사용자 정보 암호화 처리",
+      "elType": "서버API",
+      "description": "노드 내장 bcrypt 를 이용한 보안처리 진행\nargon2 가 무겁지 않다면 argon2로 구성",
+      "order": 0
+    },
+    {
+      "id": "el_1790836042556",
+      "type": "element",
+      "x": 317.71429443359375,
+      "y": 27.42852783203125,
+      "name": "사용자별 결제 영수증",
+      "elType": "서버API",
+      "description": "사용자가 구매한 영수증 정보, 결제 방식, 금액, 구매 물품 등 정보 기록",
+      "order": 0
+    },
+    {
+      "id": "el_1790836206771",
+      "type": "element",
+      "x": 349.9111783682997,
+      "y": 413.2137012329848,
+      "name": "jwt 보안토큰",
+      "elType": "서버API",
+      "description": "서버 실행시점에 랜덤 키값 생성\n세션 관리에 사용, 서버 재시작시 재로그인을 유도한다",
+      "order": 0
+    },
+    {
+      "id": "el_1790836628274",
+      "type": "element",
+      "x": 259.96935660232555,
+      "y": -238.55235795642952,
+      "name": "사용자 정보",
+      "elType": "개념도",
+      "description": "이메일 기반, 세션정보입니다\n로그인 후 7일간 세션 유효",
+      "order": 0
+    },
+    {
+      "id": "el_1790836695448",
+      "type": "element",
+      "x": 573.6221166756852,
+      "y": 524.8026699673189,
+      "name": "세션 검증",
+      "elType": "서버API미들웨어",
+      "description": "유효한 세션 여부 검토",
+      "order": 0
+    },
+    {
+      "id": "el_1790836767451",
+      "type": "element",
+      "x": 556.8570949912106,
+      "y": 361.5305494447541,
+      "name": "트랙커 제한",
+      "elType": "서버API미들웨어",
+      "description": "1분에 60번 이상 요청이 들어오면 10분간 요청 무시",
+      "order": 0
+    },
+    {
+      "id": "el_1790836863553",
+      "type": "element",
+      "x": 184.65341898865935,
+      "y": 780.3959136299834,
+      "name": "로그아웃",
+      "elType": "개념도",
+      "description": "세션을 삭제합니다",
+      "order": 0
+    },
+    {
+      "id": "el_1790837827761",
+      "type": "element",
+      "x": 591.478824352348,
+      "y": 33.62988990273188,
+      "name": "사용자 정보",
+      "elType": "서버DB테이블",
+      "description": "uuid, 생성일, 탈퇴일, 사용자 이름, 이메일 주소, \n\n이메일 세션진행시 사용자 정보 저장 없음",
+      "order": 0
+    },
+    {
+      "id": "el_1790837939790",
+      "type": "element",
+      "x": 749.3032687155248,
+      "y": -35.38002637285531,
+      "name": "결제정보",
+      "elType": "서버DB테이블",
+      "description": "일시, 종류(일시불, 할부, 환불 등), 결제 품목, 금액처리",
+      "order": 0
+    },
+    {
+      "id": "el_1790837972520",
+      "type": "element",
+      "x": 752.683213341518,
+      "y": 121.01836924195932,
+      "name": "책 목록",
+      "elType": "서버DB테이블",
+      "description": "모든 책 목록\nindex, 책 제목, 저자, 출판사, ",
+      "order": 0
+    },
+    {
+      "id": "el_1790852103583",
+      "type": "element",
+      "x": 459.1767243642551,
+      "y": 520.4493720828764,
+      "name": "구매여부",
+      "elType": "서버API미들웨어",
+      "description": "책 리스트 정보를 열람할 때 구매 여부를 검토할 수 있어야한다",
+      "order": 0
+    },
+    {
+      "id": "el_1790852367028",
+      "type": "element",
+      "x": -184.0240927362868,
+      "y": -34.294783140322885,
+      "name": "구성필요",
+      "elType": "클라이언트",
+      "description": "비구매 책자에 대해 이북 이미지 구성을 첫 5페이지로 제한하기",
+      "order": 0
+    },
+    {
+      "id": "el_1793767142277",
+      "type": "element",
+      "x": 697.7132650732341,
+      "y": 265.95686882004384,
+      "name": "서버 설정",
+      "elType": "Sqlite",
+      "description": "wal 모드 사용을 통한 다중 읽기 지원\n파일 생성 직후 600 모드로 변경하여 기본적인 보안 구성",
+      "order": 0
+    },
+    {
+      "id": "tree_1793767394453",
+      "type": "story",
+      "x": 0,
+      "y": 480,
+      "title": "책 상세",
+      "content": "책 상세 정보",
+      "order": 3
+    },
+    {
+      "id": "tree_1793767438351",
+      "type": "story",
+      "x": 0,
+      "y": 640,
+      "title": "책 읽기",
+      "content": "구매하지 않은 책은 최대 5페이지까지만 읽기\n준비된 3d 모델 뷰어를 활용해야 합니다",
+      "order": 4
+    },
+    {
+      "id": "el_1793768192978",
+      "type": "element",
+      "x": 433.9940006854658,
+      "y": -150.52966216550718,
+      "name": "PortOne V2 결제 연동 및 사후 검증",
+      "elType": "결제API",
+      "description": "포트원 V2 SDK를 통한 브라우저 결제 요청 및 서버 사후 검증(POST /api/payments/complete).\n포트원 REST API(https://api.portone.io/payments/{id})로 결제 금액/상태(PAID) 무결성 교차 검증 후 payments 기록 및 user_books 자동 지급",
+      "order": 0
+    },
+    {
+      "id": "el_1794000000001",
+      "type": "element",
+      "x": 180.0,
+      "y": -120.0,
+      "name": "회원가입 API",
+      "elType": "서버API",
+      "description": "이메일/비밀번호 수신, 비밀번호 scrypt 비동기 해싱 후 users 테이블 저장 및 세션 JWT 발급(POST /api/signup)",
+      "order": 0
+    },
+    {
+      "id": "el_1794000000002",
+      "type": "element",
+      "x": 180.0,
+      "y": -60.0,
+      "name": "로그인 API",
+      "elType": "서버API",
+      "description": "이메일/비밀번호 timingSafeEqual 기반 scrypt 검증 후 7일 유효 세션 JWT 발급(POST /api/login)",
+      "order": 0
+    },
+    {
+      "id": "el_1794000000003",
+      "type": "element",
+      "x": 180.0,
+      "y": -180.0,
+      "name": "카카오 소셜 인증 API",
+      "elType": "서버API",
+      "description": "카카오 고유 ID 연동 계정 자동 생성 및 세션 JWT 토큰 발급(POST /api/auth/social)",
+      "order": 0
+    },
+    {
+      "id": "el_1794000000004",
+      "type": "element",
+      "x": 750.0,
+      "y": 45.0,
+      "name": "소장 도서 매핑",
+      "elType": "서버DB테이블",
+      "description": "user_books 테이블(id, user_id, book_id, payment_id, purchased_at). 중복 소장 방지(UNIQUE(user_id, book_id)) 및 외래키 연동",
+      "order": 0
+    },
+    {
+      "id": "el_1794000000005",
+      "type": "element",
+      "x": 250.0,
+      "y": 580.0,
+      "name": "도서 EPUB 보안 스트리밍 API",
+      "elType": "서버API",
+      "description": "구매자 인증 미들웨어를 거쳐 정식 EPUB(book.epub) 스트리밍 전송(GET /api/books/:id/epub). 미구매자는 5페이지 맛보기(preview.epub) 서빙 및 원본 파일 직접 정적 접근 차단",
+      "order": 0
+    }
+  ],
+  "edges": [
+    {
+      "id": "edge_1790834945855",
+      "source": "el_1790834886321",
+      "target": "story_1790834574827"
+    },
+    {
+      "id": "edge_1790835046390",
+      "source": "el_1790834948828",
+      "target": "story_1790834532987"
+    },
+    {
+      "id": "edge_1790835053866",
+      "source": "el_1790834948828",
+      "target": "el_1790834974905"
+    },
+    {
+      "id": "edge_1790835058395",
+      "source": "el_1790834886321",
+      "target": "el_1790834974905"
+    },
+    {
+      "id": "edge_1790835704689",
+      "source": "el_1790835590388",
+      "target": "el_1790834974905"
+    },
+    {
+      "id": "edge_1790835722432",
+      "source": "el_1790834799679",
+      "target": "story_1790834532987"
+    },
+    {
+      "id": "edge_1790835727547",
+      "source": "el_1790834726323",
+      "target": "story_1790834494380"
+    },
+    {
+      "id": "edge_1790836027723",
+      "source": "el_1790834799679",
+      "target": "el_1790834948828"
+    },
+    {
+      "id": "edge_1790836113302",
+      "source": "el_1790834799679",
+      "target": "el_1790836042556"
+    },
+    {
+      "id": "edge_1790836204584",
+      "source": "el_1790836042556",
+      "target": "el_1790834974905"
+    },
+    {
+      "id": "edge_1790836283937",
+      "source": "el_1790836206771",
+      "target": "el_1790834974905"
+    },
+    {
+      "id": "edge_1790836656990",
+      "source": "el_1790836628274",
+      "target": "story_1790834494380"
+    },
+    {
+      "id": "edge_1790836678392",
+      "source": "el_1790836628274",
+      "target": "el_1790834726323"
+    },
+    {
+      "id": "edge_1790836683124",
+      "source": "el_1790836628274",
+      "target": "el_1790834799679"
+    },
+    {
+      "id": "edge_1790836685753",
+      "source": "el_1790836628274",
+      "target": "el_1790834948828"
+    },
+    {
+      "id": "edge_1790836685918",
+      "source": "el_1790836628274",
+      "target": "el_1790836042556"
+    },
+    {
+      "id": "edge_1790836748275",
+      "source": "el_1790836695448",
+      "target": "el_1790834974905"
+    },
+    {
+      "id": "edge_1790836793441",
+      "source": "el_1790836767451",
+      "target": "el_1790834974905"
+    },
+    {
+      "id": "edge_1790836898438",
+      "source": "el_1790836863553",
+      "target": "story_1790834609418"
+    },
+    {
+      "id": "edge_1790837813880",
+      "source": "el_1790835860737",
+      "target": "el_1790834974905"
+    },
+    {
+      "id": "edge_1790837838381",
+      "source": "el_1790837827761",
+      "target": "el_1790835590388"
+    },
+    {
+      "id": "edge_1790837953684",
+      "source": "el_1790837939790",
+      "target": "el_1790835590388"
+    },
+    {
+      "id": "edge_1790837976805",
+      "source": "el_1790837972520",
+      "target": "el_1790835590388"
+    },
+    {
+      "id": "edge_1790851983238",
+      "source": "el_1790836628274",
+      "target": "el_1790837827761"
+    },
+    {
+      "id": "edge_1790852149012",
+      "source": "el_1790852103583",
+      "target": "el_1790834974905"
+    },
+    {
+      "id": "edge_1790852177029",
+      "source": "el_1790837939790",
+      "target": "el_1790834799679"
+    },
+    {
+      "id": "edge_1790852222438",
+      "source": "el_1790834886321",
+      "target": "el_1790837972520"
+    },
+    {
+      "id": "edge_1790852367029",
+      "source": "story_1790834574827",
+      "target": "el_1790852367028"
+    },
+    {
+      "id": "edge_1793767179498",
+      "source": "el_1793767142277",
+      "target": "el_1790834974905"
+    },
+    {
+      "id": "edge_1793767179681",
+      "source": "el_1793767142277",
+      "target": "el_1790835590388"
+    },
+    {
+      "id": "edge_1793768214821",
+      "source": "el_1793768192978",
+      "target": "el_1790837939790"
+    },
+    {
+      "id": "edge_1793768215577",
+      "source": "el_1793768192978",
+      "target": "el_1790834799679"
+    },
+    {
+      "id": "edge_1793768225568",
+      "source": "el_1793768192978",
+      "target": "el_1790836042556"
+    },
+    {
+      "id": "edge_signup_index",
+      "source": "el_1794000000001",
+      "target": "el_1790834974905"
+    },
+    {
+      "id": "edge_signup_users",
+      "source": "el_1794000000001",
+      "target": "el_1790837827761"
+    },
+    {
+      "id": "edge_signup_story",
+      "source": "el_1794000000001",
+      "target": "story_1790834494380"
+    },
+    {
+      "id": "edge_login_index",
+      "source": "el_1794000000002",
+      "target": "el_1790834974905"
+    },
+    {
+      "id": "edge_login_jwt",
+      "source": "el_1794000000002",
+      "target": "el_1790836206771"
+    },
+    {
+      "id": "edge_login_story",
+      "source": "el_1794000000002",
+      "target": "story_1790834494380"
+    },
+    {
+      "id": "edge_social_index",
+      "source": "el_1794000000003",
+      "target": "el_1790834974905"
+    },
+    {
+      "id": "edge_social_concept",
+      "source": "el_1794000000003",
+      "target": "el_1790834726323"
+    },
+    {
+      "id": "edge_userbooks_db",
+      "source": "el_1794000000004",
+      "target": "el_1790835590388"
+    },
+    {
+      "id": "edge_userbooks_api",
+      "source": "el_1790834948828",
+      "target": "el_1794000000004"
+    },
+    {
+      "id": "edge_userbooks_payment",
+      "source": "el_1793768192978",
+      "target": "el_1794000000004"
+    },
+    {
+      "id": "edge_payment_index",
+      "source": "el_1793768192978",
+      "target": "el_1790834974905"
+    },
+    {
+      "id": "edge_stream_index",
+      "source": "el_1794000000005",
+      "target": "el_1790834974905"
+    },
+    {
+      "id": "edge_stream_perm",
+      "source": "el_1794000000005",
+      "target": "el_1790852103583"
+    },
+    {
+      "id": "edge_stream_story",
+      "source": "el_1794000000005",
+      "target": "tree_1793767438351"
+    }
+  ],
+  "typeConfigs": {
+    "개념도": {
+      "color": "#0000ff",
+      "hasFlow": false
+    },
+    "서버API": {
+      "color": "#00ff00",
+      "hasFlow": false
+    },
+    "서버파일": {
+      "color": "#9e832b",
+      "hasFlow": false
+    },
+    "서버API미들웨어": {
+      "color": "#6c8cf5",
+      "hasFlow": false
+    },
+    "서버DB테이블": {
+      "color": "#ff00ff",
+      "hasFlow": false
+    },
+    "클라이언트": {
+      "color": "#175239",
+      "hasFlow": false
+    },
+    "Sqlite": {
+      "color": "#0ea5e9",
+      "hasFlow": false
+    },
+    "결제API": {
+      "color": "#377091",
+      "hasFlow": false
+    }
+  }
+}

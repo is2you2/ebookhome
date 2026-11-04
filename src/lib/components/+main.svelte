@@ -5,12 +5,19 @@
         isReadingMode,
         isPreviewMode,
         TransferAct,
+        status,
         type BookInfo,
     } from "$lib/services/global.svelte";
     import { fade } from "svelte/transition";
     import * as PortOne from "@portone/browser-sdk/v2";
     import BookDetail from "./+BookDetail.svelte";
-    import { getAssetUrl } from "$lib/services/server.svelte";
+    import {
+        getAssetUrl,
+        currentUser,
+        authToken,
+        clearToken,
+        fetchMyBooks
+    } from "$lib/services/server.svelte";
 
     type TabType = "store" | "myBooks" | "profile";
     let activeTab = $state<TabType>("store");
@@ -22,9 +29,8 @@
     let isProcessingPayment = $state<boolean>(false);
     let searchQuery = $state<string>("");
 
-    // 🌟 클라이언트 내부 데이터로만 테스트 (소장 도서)
+    // 소장 도서 목록
     let BookList = $state<BookInfo[]>([]);
-
     let StoreList = $state<BookInfo[]>([]);
 
     // 🌟 서버 DB에 등록된 도서 목록을 불러오는 함수
@@ -42,8 +48,33 @@
         }
     }
 
+    // 🌟 로그인 유저의 내 서재 도서 목록 불러오기
+    async function loadMyBooks() {
+        if (!authToken.value) {
+            BookList = [];
+            return;
+        }
+        try {
+            const data = await fetchMyBooks("http://localhost:3000");
+            if (Array.isArray(data)) {
+                BookList = data;
+            }
+        } catch (err) {
+            console.warn("내 서재 도서 조회 실패:", err);
+        }
+    }
+
     $effect(() => {
         loadStoreBooks();
+    });
+
+    $effect(() => {
+        // 로그인 토큰 상태 변화 시 내 서재 자동 갱신
+        if (authToken.value) {
+            loadMyBooks();
+        } else {
+            BookList = [];
+        }
     });
 
     let filteredStoreList = $derived(
@@ -89,11 +120,21 @@
 
     async function handleBuy(book: BookInfo) {
         if (isProcessingPayment) return;
+
+        // 1. 비로그인 유저 검증
+        if (!authToken.value || !currentUser.value) {
+            if (confirm("도서를 구매하시려면 로그인이 필요합니다. 로그인 화면으로 이동하시겠습니까?")) {
+                status.value = "login";
+            }
+            return;
+        }
+
         isProcessingPayment = true;
 
         try {
             const paymentId = `order_${book.id}_${Date.now()}`;
 
+            // 2. PortOne 결제창 호출
             const response = await PortOne.requestPayment({
                 storeId: "store-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
                 channelKey: "channel-key-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxx",
@@ -103,9 +144,8 @@
                 currency: "CURRENCY_KRW",
                 payMethod: "CARD",
                 customer: {
-                    email: "customer@example.com",
-                    phoneNumber: "010-0000-0000",
-                    fullName: "구매자",
+                    email: currentUser.value.email || "customer@example.com",
+                    fullName: currentUser.value.email ? currentUser.value.email.split("@")[0] : "구매자",
                 },
             });
 
@@ -114,13 +154,29 @@
                 return;
             }
 
+            // 3. 서버 결제 사후 검증 엔드포인트 호출 (위변조 방어 및 DB 기록)
+            const verifyRes = await fetch("http://localhost:3000/api/payments/complete", {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "Authorization": `Bearer ${authToken.value}`
+                },
+                body: JSON.stringify({
+                    paymentId,
+                    bookId: book.id
+                })
+            });
+
+            const verifyData = await verifyRes.json();
+            if (!verifyRes.ok) {
+                throw new Error(verifyData.error || "서버 결제 검증에 실패했습니다.");
+            }
+
             alert(`'${book.title}' 도서 결제가 완료되었습니다!`);
             selectedBook = null;
 
-            // 🌟 클라이언트 내 서재에 즉시 등록
-            if (!BookList.some((b) => b.id === book.id)) {
-                BookList.push({ ...book, purchase_time: Date.now() });
-            }
+            // 4. 내 서재 목록 갱신 및 탭 전환
+            await loadMyBooks();
             activeTab = "myBooks";
         } catch (err: any) {
             console.error("결제 처리 에러:", err);
@@ -317,8 +373,31 @@
                         <div class="profile-header">
                             <div class="avatar"></div>
                             <div class="user-info">
-                                <h2>테스트 계정</h2>
-                                <p>체험 모드</p>
+                                {#if currentUser.value}
+                                    <h2>{currentUser.value.email || "회원"}</h2>
+                                    <p>인증 회원</p>
+                                    <button
+                                        class="auth-action-btn logout-btn"
+                                        onclick={() => {
+                                            if (confirm("로그아웃 하시겠습니까?")) {
+                                                clearToken();
+                                                BookList = [];
+                                                activeTab = "store";
+                                            }
+                                        }}
+                                    >
+                                        로그아웃
+                                    </button>
+                                {:else}
+                                    <h2>비회원 게스트</h2>
+                                    <p>체험 모드 (로그인 후 구매 도서를 보관할 수 있습니다)</p>
+                                    <button
+                                        class="auth-action-btn login-btn"
+                                        onclick={() => (status.value = "login")}
+                                    >
+                                        로그인 / 회원가입
+                                    </button>
+                                {/if}
                             </div>
                         </div>
 
@@ -794,5 +873,30 @@
         font-size: 14px;
         line-height: 1.6;
         color: rgba(255, 255, 255, 0.8);
+    }
+    .auth-action-btn {
+        margin-top: 10px;
+        padding: 6px 16px;
+        font-size: 13px;
+        font-weight: 600;
+        border-radius: 8px;
+        border: none;
+        cursor: pointer;
+        transition: opacity 0.2s, transform 0.1s;
+    }
+    .auth-action-btn:hover {
+        opacity: 0.88;
+    }
+    .auth-action-btn:active {
+        transform: scale(0.98);
+    }
+    .login-btn {
+        background: #3b82f6;
+        color: #fff;
+    }
+    .logout-btn {
+        background: rgba(239, 68, 68, 0.15);
+        color: #ef4444;
+        border: 1px solid rgba(239, 68, 68, 0.3);
     }
 </style>

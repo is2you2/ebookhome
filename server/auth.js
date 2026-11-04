@@ -5,7 +5,9 @@ const util = require('node:util');
 // 🌟 Node.js 내장 scrypt를 비동기 Promise 형태로 래핑 (libuv 워커 풀 활용 -> 메인 이벤트 루프 차단 없음)
 const scryptAsync = util.promisify(crypto.scrypt);
 
-const JWT_SECRET = process.env.JWT_SECRET || 'ebook_default_secret_key_change_in_env_2026';
+// 보안 강화: 서버 기동 시마다 256비트 무작위 시크릿 키를 생성하여 메모리에 보관
+// (서버 재시작 시 기존 토큰을 일괄 무효화하여 탈취된 토큰 영구 재사용 방지)
+const JWT_SECRET = crypto.randomBytes(32).toString('hex');
 
 // Base64Url 인코딩/디코딩 헬퍼
 function base64UrlEncode(str) {

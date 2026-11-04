@@ -19,7 +19,7 @@
   } from "$lib/services/global.svelte";
   import { indexed } from "$lib/services/indexed.svelte";
   import { encryptBuffer, decryptBuffer } from "$lib/services/crypto";
-  import { getAssetUrl } from "$lib/services/server.svelte";
+  import { getAssetUrl, authToken } from "$lib/services/server.svelte";
 
   interface PageInfo {
     root: any;
@@ -847,12 +847,20 @@
           message: "도서 데이터 다운로드 중...",
         });
 
-        const targetPath =
-          isPreviewMode.value && info.preview_epub_url
-            ? info.preview_epub_url
-            : info.epub_url;
+        let downloadUrl: string;
+        const headers: Record<string, string> = {};
 
-        const res = await fetch(getAssetUrl(targetPath));
+        if (isPreviewMode.value && info.preview_epub_url) {
+          downloadUrl = getAssetUrl(info.preview_epub_url);
+        } else {
+          // 정식 도서: 서버의 보안 스트리밍 API 엔드포인트 호출 (소장 권한 검증)
+          downloadUrl = `http://localhost:3000/api/books/${info.id}/epub`;
+          if (authToken.value) {
+            headers["Authorization"] = `Bearer ${authToken.value}`;
+          }
+        }
+
+        const res = await fetch(downloadUrl, { headers });
         if (!res.ok) throw new Error("도서 다운로드 실패");
         const rawBuffer = await res.arrayBuffer();
 
