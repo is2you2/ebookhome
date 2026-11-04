@@ -185,6 +185,16 @@
       scene.add(light);
     }
 
+    // 🌟 초기 카메라 트랜스폼(위치, 회전 축) 저장 — 패닝 및 뷰 복구 기준점
+    baseCameraPos.copy(camera.position);
+    baseCameraQuat.copy(camera.quaternion);
+    camRight.set(1, 0, 0).applyQuaternion(baseCameraQuat).normalize();
+    camUp.set(0, 1, 0).applyQuaternion(baseCameraQuat).normalize();
+
+    // 터치 브라우저 기본 제스처(스크롤/줌) 차단 후 커스텀 포인터 제스처 바인딩
+    renderer.domElement.style.touchAction = "none";
+    setupViewerGestures(renderer.domElement);
+
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFShadowMap;
 
@@ -241,9 +251,13 @@
       camera.aspect = aspect;
       camera.updateProjectionMatrix();
 
-      if (LookCoverStatus != "idle")
+      if (zoomScale > 1.001) {
+        applyCameraZoomAndPan();
+      } else if (LookCoverStatus != "idle") {
         animateFOV(threeContext.camera, calcFitFOV());
-      else animateFOV(threeContext?.camera, 22.89519);
+      } else {
+        animateFOV(threeContext?.camera, 22.89519);
+      }
 
       if (isReadingBook && ViewPageTarget)
         fitCameraToObject(camera, ViewPageTarget, aspect);
@@ -613,12 +627,358 @@
     camera._fovRAF = requestAnimationFrame(update);
   }
 
+  // --------------------------------------------------------------------------
+  // 🌟 [3D 뷰어 카메라 스케일링(줌) / 패닝 / 스와이프 페이지 전환 / 뷰 초기화]
+  // --------------------------------------------------------------------------
+  let baseCameraPos = new THREE.Vector3();
+  let baseCameraQuat = new THREE.Quaternion();
+  let camRight = new THREE.Vector3(1, 0, 0);
+  let camUp = new THREE.Vector3(0, 1, 0);
+
+  const MIN_ZOOM = 1.0;
+  const MAX_ZOOM = 4.0;
+  const SWIPE_THRESHOLD = 50; // px
+  const CAMERA_FOCAL_DIST = 2.88446;
+
+  let zoomScale = 1.0;
+  let panOffset = { x: 0, y: 0 };
+  let isTurnCooldown = false;
+  let turnCooldownTimer: any = null;
+  let cameraResetRAF: any = null;
+
+  /** 페이지 전환/표지 애니메이션 진행 중인지 여부 확인 (중복 스와이프 및 버튼 입력 방지) */
+  function isPageTransitioning(): boolean {
+    return (
+      isCoverAnimPlaying ||
+      isRunPageAnimating ||
+      Boolean(moveAnimation) ||
+      isTurnCooldown
+    );
+  }
+
+  /** 페이지 넘김 쿨다운 잠금 설정 */
+  function lockPageTurnCooldown(ms = 750) {
+    isTurnCooldown = true;
+    if (turnCooldownTimer) clearTimeout(turnCooldownTimer);
+    turnCooldownTimer = setTimeout(() => {
+      isTurnCooldown = false;
+      turnCooldownTimer = null;
+    }, ms);
+  }
+
+  /** 현재 책 상태에 따른 기본 시야각(Base FOV) 반환 */
+  function getBaseFOV(): number {
+    return LookCoverStatus !== "idle" ? calcFitFOV() : 22.89519;
+  }
+
+  /** 2D 이미지 확대와 동일한 체감을 주는 스케일 반영 시야각(Zoomed FOV) 계산 */
+  function getZoomedFOV(scale = zoomScale): number {
+    const baseFovRad = THREE.MathUtils.degToRad(getBaseFOV());
+    const zoomedRad = 2 * Math.atan(Math.tan(baseFovRad / 2) / scale);
+    return THREE.MathUtils.radToDeg(zoomedRad);
+  }
+
+  /** 확대 정도(zoomScale)에 따른 카메라 위치 이동 범위 클램핑 및 투영 행렬 갱신 */
+  function applyCameraZoomAndPan() {
+    const cam = threeContext?.camera;
+    if (!cam) return;
+
+    cancelAnimationFrame(cam._fovRAF);
+    cancelAnimationFrame(cameraResetRAF);
+
+    const baseFovRad = THREE.MathUtils.degToRad(getBaseFOV());
+    const baseWorldHeight = 2 * CAMERA_FOCAL_DIST * Math.tan(baseFovRad / 2);
+    const baseWorldWidth = baseWorldHeight * (cam.aspect || 1);
+
+    if (zoomScale <= 1.001) {
+      zoomScale = 1.0;
+      panOffset.x = 0;
+      panOffset.y = 0;
+    } else {
+      const maxPanX = baseWorldWidth * (1 - 1 / zoomScale) * 0.65;
+      const maxPanY = baseWorldHeight * (1 - 1 / zoomScale) * 0.65;
+      panOffset.x = THREE.MathUtils.clamp(panOffset.x, -maxPanX, maxPanX);
+      panOffset.y = THREE.MathUtils.clamp(panOffset.y, -maxPanY, maxPanY);
+    }
+
+    cam.fov = getZoomedFOV(zoomScale);
+    cam.position
+      .copy(baseCameraPos)
+      .addScaledVector(camRight, panOffset.x)
+      .addScaledVector(camUp, panOffset.y);
+    cam.updateProjectionMatrix();
+  }
+
+  /** 화면 픽셀 이동량(dx, dy)을 현재 시야각 및 확대율에 비례한 3D 카메라 로컬 이동으로 변환 */
+  function panCameraByPixels(dx: number, dy: number) {
+    const cam = threeContext?.camera;
+    const container = threeContext?.container;
+    if (!cam || !container || zoomScale <= 1.001) return;
+
+    const baseFovRad = THREE.MathUtils.degToRad(getBaseFOV());
+    const visibleWorldHeight =
+      (2 * CAMERA_FOCAL_DIST * Math.tan(baseFovRad / 2)) / zoomScale;
+    const worldPerPixel =
+      visibleWorldHeight / Math.max(1, container.clientHeight);
+
+    // 2D 이미지 드래그 방향과 동일하게 보이도록 카메라는 반대 방향으로 이동
+    panOffset.x -= dx * worldPerPixel;
+    panOffset.y += dy * worldPerPixel;
+    applyCameraZoomAndPan();
+  }
+
+  /** 뷰 상태(카메라 위치 및 스케일) 초기 상태로 복구 (마우스 휠 클릭 또는 3터치 시 호출) */
+  function resetCameraView(animate = true) {
+    const cam = threeContext?.camera;
+    if (!cam) return;
+
+    zoomScale = 1.0;
+    panOffset.x = 0;
+    panOffset.y = 0;
+
+    cancelAnimationFrame(cam._fovRAF);
+    cancelAnimationFrame(cameraResetRAF);
+
+    const targetFov = getBaseFOV();
+    if (!animate) {
+      cam.position.copy(baseCameraPos);
+      cam.fov = targetFov;
+      cam.updateProjectionMatrix();
+      return;
+    }
+
+    const startPos = cam.position.clone();
+    const startFov = cam.fov;
+    const duration = 300;
+    const startTime = performance.now();
+
+    const step = (now: number) => {
+      const t = Math.min((now - startTime) / duration, 1);
+      const eased = easeInOutSine(t);
+      cam.position.lerpVectors(startPos, baseCameraPos, eased);
+      cam.fov = startFov + (targetFov - startFov) * eased;
+      cam.updateProjectionMatrix();
+
+      if (t < 1) {
+        cameraResetRAF = requestAnimationFrame(step);
+      } else {
+        cam.position.copy(baseCameraPos);
+        cam.fov = targetFov;
+        cam.updateProjectionMatrix();
+        cameraResetRAF = null;
+      }
+    };
+
+    cameraResetRAF = requestAnimationFrame(step);
+  }
+
+  /** 캔버스 포인터/터치/휠 이벤트 바인딩 */
+  function setupViewerGestures(domElement: HTMLElement) {
+    const activePointers = new Map<
+      number,
+      { x: number; y: number; startX: number; startY: number }
+    >();
+    let multiTouchUsedInSession = false;
+    let initialPinchDist = 0;
+    let initialPinchZoom = 1.0;
+    let lastPinchCenter = { x: 0, y: 0 };
+
+    const getTwoPointerMetrics = () => {
+      const pts = Array.from(activePointers.values());
+      const dx = pts[0].x - pts[1].x;
+      const dy = pts[0].y - pts[1].y;
+      return {
+        dist: Math.hypot(dx, dy),
+        center: {
+          x: (pts[0].x + pts[1].x) / 2,
+          y: (pts[0].y + pts[1].y) / 2,
+        },
+      };
+    };
+
+    // 마우스 휠 버튼(가운데 버튼) 기본 자동 스크롤 방지 및 즉시 뷰 복구
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.button === 1) {
+        e.preventDefault();
+        if (! isReadingMode.value || !isEPubLoaded) return;
+        resetCameraView(true);
+      }
+    };
+
+    // 3터치 시 즉시 뷰 상태(위치 및 스케일) 복구
+    const onTouchStart = (e: TouchEvent) => {
+      if (!isReadingMode.value || !isEPubLoaded) return;
+      if (e.touches.length >= 3) {
+        multiTouchUsedInSession = true;
+        activePointers.clear();
+        resetCameraView(true);
+      }
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (!isReadingMode.value || !isEPubLoaded || showBuyGuideModal) return;
+
+      // 마우스 휠 버튼(button === 1) 클릭 시 뷰 복구
+      if (e.pointerType === "mouse" && e.button === 1) {
+        e.preventDefault();
+        resetCameraView(true);
+        return;
+      }
+
+      // 마우스는 좌클릭(button === 0)만 허용
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+
+      domElement.setPointerCapture?.(e.pointerId);
+      activePointers.set(e.pointerId, {
+        x: e.clientX,
+        y: e.clientY,
+        startX: e.clientX,
+        startY: e.clientY,
+      });
+
+      if (activePointers.size >= 3) {
+        multiTouchUsedInSession = true;
+        activePointers.clear();
+        resetCameraView(true);
+        return;
+      }
+
+      if (activePointers.size === 2) {
+        multiTouchUsedInSession = true;
+        const metrics = getTwoPointerMetrics();
+        initialPinchDist = Math.max(1, metrics.dist);
+        initialPinchZoom = zoomScale;
+        lastPinchCenter = metrics.center;
+      } else if (activePointers.size === 1) {
+        multiTouchUsedInSession = false;
+      }
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (!activePointers.has(e.pointerId)) return;
+      const prev = activePointers.get(e.pointerId)!;
+      const dx = e.clientX - prev.x;
+      const dy = e.clientY - prev.y;
+      prev.x = e.clientX;
+      prev.y = e.clientY;
+
+      if (!isReadingMode.value || !isEPubLoaded || showBuyGuideModal) return;
+
+      if (activePointers.size === 2) {
+        // 🌟 2터치 핀치 줌 & 동시 패닝
+        if (LookCoverStatus === "idle" || isPageTransitioning()) return;
+        const metrics = getTwoPointerMetrics();
+        if (initialPinchDist > 0) {
+          const ratio = metrics.dist / initialPinchDist;
+          zoomScale = THREE.MathUtils.clamp(
+            initialPinchZoom * ratio,
+            MIN_ZOOM,
+            MAX_ZOOM,
+          );
+          applyCameraZoomAndPan();
+        }
+        const centerDx = metrics.center.x - lastPinchCenter.x;
+        const centerDy = metrics.center.y - lastPinchCenter.y;
+        lastPinchCenter = metrics.center;
+        if (zoomScale > 1.001) {
+          panCameraByPixels(centerDx, centerDy);
+        }
+      } else if (activePointers.size === 1 && !multiTouchUsedInSession) {
+        // 🌟 스케일 조정 이후(zoomScale > 1)에는 1터치/마우스 드래그가 패닝 모드로 동작
+        if (zoomScale > 1.001) {
+          panCameraByPixels(dx, dy);
+        }
+      }
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      const ptr = activePointers.get(e.pointerId);
+      activePointers.delete(e.pointerId);
+      domElement.releasePointerCapture?.(e.pointerId);
+
+      if (!ptr) return;
+
+      // 🌟 기본 스케일(1x) 상태에서 마우스 또는 1터치 pointerdown-up 쌍의 X축 이동량으로 스와이프 전환
+      if (
+        activePointers.size === 0 &&
+        !multiTouchUsedInSession &&
+        zoomScale <= 1.001 &&
+        isReadingMode.value &&
+        isEPubLoaded &&
+        !showBuyGuideModal
+      ) {
+        const totalDx = e.clientX - ptr.startX;
+        const totalDy = e.clientY - ptr.startY;
+
+        if (
+          Math.abs(totalDx) >= SWIPE_THRESHOLD &&
+          Math.abs(totalDx) > Math.abs(totalDy) * 1.2
+        ) {
+          // 전환 애니메이션 중에는 중복 스와이프 입력 무시
+          if (isPageTransitioning()) return;
+
+          if (totalDx < 0) {
+            // 왼쪽으로 스와이프 -> 다음 페이지
+            NextPageBtn();
+          } else {
+            // 오른쪽으로 스와이프 -> 이전 페이지
+            PrevPageBtn();
+          }
+        }
+      }
+
+      if (activePointers.size === 0) {
+        multiTouchUsedInSession = false;
+      } else if (activePointers.size === 1) {
+        // 2터치에서 1터치로 줄어든 경우 남은 포인터 기준점 갱신
+        const remaining = Array.from(activePointers.values())[0];
+        remaining.startX = remaining.x;
+        remaining.startY = remaining.y;
+      }
+    };
+
+    const onPointerCancel = (e: PointerEvent) => {
+      activePointers.delete(e.pointerId);
+      if (activePointers.size === 0) {
+        multiTouchUsedInSession = false;
+      }
+    };
+
+    // 마우스 휠로 스케일(줌) 조정 -> 이후 패닝 모드로 동작
+    const onWheel = (e: WheelEvent) => {
+      if (!isReadingMode.value || !isEPubLoaded || showBuyGuideModal) return;
+      e.preventDefault();
+      if (LookCoverStatus === "idle" || isPageTransitioning()) return;
+
+      const zoomFactor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+      zoomScale = THREE.MathUtils.clamp(
+        zoomScale * zoomFactor,
+        MIN_ZOOM,
+        MAX_ZOOM,
+      );
+      applyCameraZoomAndPan();
+    };
+
+    domElement.addEventListener("mousedown", onMouseDown);
+    domElement.addEventListener("touchstart", onTouchStart, { passive: true });
+    domElement.addEventListener("pointerdown", onPointerDown);
+    domElement.addEventListener("pointermove", onPointerMove);
+    domElement.addEventListener("pointerup", onPointerUp);
+    domElement.addEventListener("pointercancel", onPointerCancel);
+    domElement.addEventListener("wheel", onWheel, { passive: false });
+  }
+
   let isCoverAnimPlaying = true;
   async function LoadUIButtons() {
     console.log("LoadUIButtons");
   }
 
   function idle_zoom_act() {
+    zoomScale = 1.0;
+    panOffset = { x: 0, y: 0 };
+    if (threeContext?.camera) {
+      threeContext.camera.position.copy(baseCameraPos);
+    }
     animateFOV(threeContext.camera, calcFitFOV());
     if (AllPages[0].video) {
       const cover = AllPages[0].page.getObjectByName("Plane");
@@ -661,6 +1021,11 @@
   }
 
   function back_cover_act() {
+    zoomScale = 1.0;
+    panOffset = { x: 0, y: 0 };
+    if (threeContext?.camera) {
+      threeContext.camera.position.copy(baseCameraPos);
+    }
     animateFOV(threeContext.camera, calcFitFOV());
     playAnimation(EmptyPageObj, "lookCoverBack", {
       reverse: true,
@@ -690,7 +1055,10 @@
   }
 
   function showFrontCover() {
-    if (isCoverAnimPlaying) return;
+    if (isPageTransitioning()) return;
+    if (zoomScale > 1.001 || panOffset.x !== 0 || panOffset.y !== 0) {
+      resetCameraView(false);
+    }
     targetBloom = 0;
     isCoverAnimPlaying = true;
     switch (LookCoverStatus) {
@@ -748,28 +1116,52 @@
     }
   }
 
-  // 🌟 다음 버튼: 5페이지(인덱스 4) 도달 시 다음 페이지 진행 차단 및 모달 표출
+  // 🌟 이전 버튼 및 오른쪽 스와이프 전환 핸들러 (전환 중 중복 입력 차단)
+  function PrevPageBtn() {
+    if (isPageTransitioning()) return;
+    if (LookCoverStatus === "idle" || UserViewPage <= 0) return;
+
+    if (zoomScale > 1.001 || panOffset.x !== 0 || panOffset.y !== 0) {
+      resetCameraView(true);
+    }
+    lockPageTurnCooldown(750);
+    PrevPage();
+  }
+
+  // 🌟 다음 버튼 및 왼쪽 스와이프 전환 핸들러: 5페이지(인덱스 4) 도달 시 다음 페이지 진행 차단 및 모달 표출
   function NextPageBtn() {
-    if (isCoverAnimPlaying) return;
+    if (isPageTransitioning()) return;
 
     if (isPreviewMode.value && UserViewPage >= 4) {
       showBuyGuideModal = true;
       return;
     }
 
+    if (zoomScale > 1.001 || panOffset.x !== 0 || panOffset.y !== 0) {
+      resetCameraView(true);
+    }
+
     switch (LookCoverStatus) {
       case "idle":
-        if (CurrentViewPage == 0) idle_zoom_act();
+        if (CurrentViewPage == 0) {
+          isCoverAnimPlaying = true;
+          idle_zoom_act();
+        }
         break;
       case "back":
+        isCoverAnimPlaying = true;
         back_cover_act();
         break;
     }
+    lockPageTurnCooldown(750);
     NextPage();
   }
 
   async function ChooseBtn() {
     if (isCoverAnimPlaying || isRunPageAnimating) return;
+    if (zoomScale > 1.001 || panOffset.x !== 0 || panOffset.y !== 0) {
+      resetCameraView(false);
+    }
     isCoverAnimPlaying = true;
     if (LookCoverStatus == "back")
       await playAnimation(EmptyPageObj, "lookCoverBack", {
@@ -1695,6 +2087,8 @@
   }
 
   onDestroy(() => {
+    if (turnCooldownTimer) clearTimeout(turnCooldownTimer);
+    cancelAnimationFrame(cameraResetRAF);
     // RAM 상의 텍스처 및 비트맵 완전 회수
     inMemoryThumbnails.forEach((t) => t.dispose());
     inMemoryThumbnails = [];
@@ -1831,7 +2225,7 @@
         <button
           transition:button_anim
           class="button_style"
-          onclick={() => PrevPage()}>이전</button
+          onclick={PrevPageBtn}>이전</button
         >
       {/if}
 
