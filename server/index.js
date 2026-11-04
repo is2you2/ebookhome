@@ -440,10 +440,19 @@ app.post('/api/payments/complete', authenticateToken, async (req, res) => {
         const book = db.prepare('SELECT id, title, price FROM books WHERE id = ?').get(bookId);
         if (!book) return res.status(404).json({ error: '결제 대상 도서를 찾을 수 없습니다.' });
 
+        const bookPrice = Number(book.price) || 0;
         let verifiedPayment = null;
 
-        // PortOne V2 API Secret이 설정된 경우 REST API를 통해 결제 무결성 교차 검증
-        if (PORTONE_API_SECRET && PORTONE_API_SECRET !== 'your_portone_v2_api_secret_here') {
+        if (bookPrice <= 0) {
+            // 무료(0원) 도서는 포트원 결제 검증 없이 즉시 무료 지급 처리
+            verifiedPayment = {
+                id: paymentId,
+                status: 'PAID',
+                amount: { total: 0 },
+                method: { type: 'FREE' }
+            };
+        } else if (PORTONE_API_SECRET && PORTONE_API_SECRET !== 'your_portone_v2_api_secret_here') {
+            // PortOne V2 API Secret이 설정된 경우 REST API를 통해 결제 무결성 교차 검증
             const portOneRes = await fetch(`https://api.portone.io/payments/${encodeURIComponent(paymentId)}`, {
                 method: 'GET',
                 headers: {
@@ -466,9 +475,9 @@ app.post('/api/payments/complete', authenticateToken, async (req, res) => {
             }
 
             // 2. 결제 금액 무결성 검증 (위변조 방어)
-            const paidAmount = verifiedPayment.amount ? verifiedPayment.amount.total : null;
-            if (paidAmount !== book.price) {
-                console.error(`결제 금액 불일치 위변조 의심: 요청가격 ${book.price}, 실제결제 ${paidAmount}`);
+            const paidAmount = verifiedPayment.amount ? Number(verifiedPayment.amount.total) : null;
+            if (paidAmount !== bookPrice) {
+                console.error(`결제 금액 불일치 위변조 의심: 요청가격 ${bookPrice}, 실제결제 ${paidAmount}`);
                 return res.status(400).json({ error: '결제 금액이 도서 정가와 일치하지 않습니다.' });
             }
         } else {
@@ -477,14 +486,14 @@ app.post('/api/payments/complete', authenticateToken, async (req, res) => {
             verifiedPayment = {
                 id: paymentId,
                 status: 'PAID',
-                amount: { total: book.price },
+                amount: { total: bookPrice },
                 method: { type: 'CARD' }
             };
         }
 
         // 트랜잭션 기록: 결제 내역 저장 및 내 서재 도서 소장 권한 지급
-        const amount = verifiedPayment.amount?.total || book.price;
-        const payMethod = verifiedPayment.method?.type || 'CARD';
+        const amount = verifiedPayment.amount?.total ?? bookPrice;
+        const payMethod = verifiedPayment.method?.type || (bookPrice <= 0 ? 'FREE' : 'CARD');
 
         db.prepare(`
             INSERT INTO payments (payment_id, user_id, book_id, amount, currency, status, pay_method, raw_data)

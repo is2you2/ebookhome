@@ -42,9 +42,8 @@
         if (isSignupMode) {
             const result = await registerUser(email, password, SERVER_URL);
             if (result.success) {
-                alert("회원가입이 완료되었습니다! 이제 로그인해 주세요.");
-                isSignupMode = false;
-                password = "";
+                status.value = "main";
+                onsuccess?.();
             } else {
                 alert(result.error);
             }

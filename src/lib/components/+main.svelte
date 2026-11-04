@@ -132,29 +132,34 @@
         isProcessingPayment = true;
 
         try {
-            const paymentId = `order_${book.id}_${Date.now()}`;
+            const bookPrice = Number(book.price) || 0;
+            const paymentId = bookPrice > 0
+                ? `order_${book.id}_${Date.now()}`
+                : `free_${book.id}_${Date.now()}`;
 
-            // 2. PortOne 결제창 호출
-            const response = await PortOne.requestPayment({
-                storeId: "store-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
-                channelKey: "channel-key-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxx",
-                paymentId: paymentId,
-                orderName: book.title,
-                totalAmount: book.price || 0,
-                currency: "CURRENCY_KRW",
-                payMethod: "CARD",
-                customer: {
-                    email: currentUser.value.email || "customer@example.com",
-                    fullName: currentUser.value.email ? currentUser.value.email.split("@")[0] : "구매자",
-                },
-            });
+            // 2. 유료 도서(0원 초과)인 경우에만 PortOne 결제창 호출
+            if (bookPrice > 0) {
+                const response = await PortOne.requestPayment({
+                    storeId: "store-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+                    channelKey: "channel-key-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxx",
+                    paymentId: paymentId,
+                    orderName: book.title,
+                    totalAmount: bookPrice,
+                    currency: "CURRENCY_KRW",
+                    payMethod: "CARD",
+                    customer: {
+                        email: currentUser.value.email || "customer@example.com",
+                        fullName: currentUser.value.email ? currentUser.value.email.split("@")[0] : "구매자",
+                    },
+                });
 
-            if (response?.code != null) {
-                alert(`결제가 취소되었습니다: ${response.message}`);
-                return;
+                if (response?.code != null) {
+                    alert(`결제가 취소되었습니다: ${response.message}`);
+                    return;
+                }
             }
 
-            // 3. 서버 결제 사후 검증 엔드포인트 호출 (위변조 방어 및 DB 기록)
+            // 3. 서버 결제 사후 검증 및 서재 지급 엔드포인트 호출
             const verifyRes = await fetch("http://localhost:3000/api/payments/complete", {
                 method: "POST",
                 headers: {
@@ -172,7 +177,11 @@
                 throw new Error(verifyData.error || "서버 결제 검증에 실패했습니다.");
             }
 
-            alert(`'${book.title}' 도서 결제가 완료되었습니다!`);
+            alert(
+                bookPrice > 0
+                    ? `'${book.title}' 도서 결제가 완료되었습니다!`
+                    : `'${book.title}' 무료 도서가 내 서재에 추가되었습니다!`
+            );
             selectedBook = null;
 
             // 4. 내 서재 목록 갱신 및 탭 전환
