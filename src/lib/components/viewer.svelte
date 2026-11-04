@@ -3466,10 +3466,14 @@
           </button>
           <button
             class="guide-btn-buy"
-            onclick={() => {
+            onclick={(e) => {
+              e.stopPropagation();
+              (e.currentTarget as HTMLElement)?.blur?.();
+              const targetBook = CurrentBookInfo;
               showBuyGuideModal = false;
-              OpenBookList();
-              TransferAct["BuyBook"]?.(CurrentBookInfo);
+              if (targetBook) {
+                TransferAct["BuyBook"]?.(targetBook);
+              }
             }}
           >
             {CurrentBookInfo?.price

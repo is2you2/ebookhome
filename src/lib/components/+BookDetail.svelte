@@ -150,7 +150,11 @@
                             </button>
                             <button
                                 class="btn-primary buy"
-                                onclick={() => onbuy?.(book)}
+                                onclick={(e) => {
+                                    e.stopPropagation();
+                                    (e.currentTarget as HTMLElement)?.blur?.();
+                                    onbuy?.(book);
+                                }}
                             >
                                 바로 구매하기
                             </button>

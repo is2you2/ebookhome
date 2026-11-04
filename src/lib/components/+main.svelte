@@ -94,10 +94,16 @@
         ),
     );
 
-    // 🌟 뷰어 내부의 구매 유도 팝업에서 [도서 구매하기] 클릭 시 연계
+    // 🌟 [← 내 서재로 돌아가기] 버튼 클릭 함수
+    function backToLibrary() {
+        isReadingMode.value = false;
+        TransferAct["OpenBookList"]?.();
+    }
+
+    // 🌟 뷰어 내부의 구매 유도 팝업에서 [도서 구매하기] 클릭 시 별도 행동 라인 연계
     $effect(() => {
         TransferAct["BuyBook"] = (book: BookInfo) => {
-            handleBuy(book);
+            handleBuyFromViewer(book);
         };
     });
 
@@ -119,25 +125,15 @@
         selectedBook = book;
     }
 
-    async function handleBuy(book: BookInfo) {
-        if (isProcessingPayment) return;
-
-        // 1. 비로그인 유저 검증 -> 메인 판넬 내 서재 탭의 로그인 폼으로 자연스럽게 안내
-        if (!authToken.value || !currentUser.value) {
-            alert("도서를 구매하시려면 로그인이 필요합니다. 내 서재 로그인 화면으로 이동합니다.");
-            activeTab = "myBooks";
-            return;
-        }
-
-        isProcessingPayment = true;
-
+    /** 실제 결제 및 서재 지급 공통 로직 */
+    async function processBookPayment(book: BookInfo) {
         try {
             const bookPrice = Number(book.price) || 0;
             const paymentId = bookPrice > 0
                 ? `order_${book.id}_${Date.now()}`
                 : `free_${book.id}_${Date.now()}`;
 
-            // 2. 유료 도서(0원 초과)인 경우에만 PortOne 결제창 호출
+            // 유료 도서(0원 초과)인 경우에만 PortOne 결제창 호출
             if (bookPrice > 0) {
                 const response = await PortOne.requestPayment({
                     storeId: "store-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
@@ -148,8 +144,8 @@
                     currency: "CURRENCY_KRW",
                     payMethod: "CARD",
                     customer: {
-                        email: currentUser.value.email || "customer@example.com",
-                        fullName: currentUser.value.email ? currentUser.value.email.split("@")[0] : "구매자",
+                        email: currentUser.value?.email || "customer@example.com",
+                        fullName: currentUser.value?.email ? currentUser.value.email.split("@")[0] : "구매자",
                     },
                 });
 
@@ -159,7 +155,7 @@
                 }
             }
 
-            // 3. 서버 결제 사후 검증 및 서재 지급 엔드포인트 호출
+            // 서버 결제 사후 검증 및 서재 지급 엔드포인트 호출
             const verifyRes = await fetch("http://localhost:3000/api/payments/complete", {
                 method: "POST",
                 headers: {
@@ -184,14 +180,69 @@
             );
             selectedBook = null;
 
-            // 4. 내 서재 목록 갱신 및 탭 전환
+            // 내 서재 목록 갱신 및 탭 전환
             await loadMyBooks();
             activeTab = "myBooks";
         } catch (err: any) {
             console.error("결제 처리 에러:", err);
             alert(`결제 처리 중 오류가 발생했습니다: ${err.message}`);
+        }
+    }
+
+    /**
+     * 🌟 뷰어에서 [구매하기] 클릭 시 실행되는 별도 행동 라인:
+     * 알림(alert)을 먼저 띄우고 난 후 -> [내 서재로 돌아가기] 버튼 클릭 함수(backToLibrary) 실행 -> 탭 전환
+     */
+    async function handleBuyFromViewer(book: BookInfo) {
+        if (isProcessingPayment) return;
+        isProcessingPayment = true;
+
+        if (typeof document !== "undefined") {
+            (document.activeElement as HTMLElement | null)?.blur?.();
+        }
+
+        try {
+            if (!authToken.value || !currentUser.value) {
+                alert("도서를 구매하시려면 로그인이 필요합니다. 내 서재 로그인 화면으로 이동합니다.");
+                selectedBook = null;
+                backToLibrary();
+                activeTab = "myBooks";
+                return;
+            }
+
+            selectedBook = null;
+            backToLibrary();
+            await processBookPayment(book);
         } finally {
-            isProcessingPayment = false;
+            setTimeout(() => {
+                isProcessingPayment = false;
+            }, 400);
+        }
+    }
+
+    /** 스토어 및 도서 상세 모달에서 [바로 구매하기] 클릭 시 실행 */
+    async function handleBuy(book: BookInfo) {
+        if (isProcessingPayment) return;
+        isProcessingPayment = true;
+
+        if (typeof document !== "undefined") {
+            (document.activeElement as HTMLElement | null)?.blur?.();
+        }
+
+        try {
+            if (!authToken.value || !currentUser.value) {
+                alert("도서를 구매하시려면 로그인이 필요합니다. 내 서재 로그인 화면으로 이동합니다.");
+                selectedBook = null;
+                activeTab = "myBooks";
+                return;
+            }
+
+            selectedBook = null;
+            await processBookPayment(book);
+        } finally {
+            setTimeout(() => {
+                isProcessingPayment = false;
+            }, 400);
         }
     }
 </script>
@@ -201,10 +252,7 @@
     {#if isReadingMode.value}
         <button
             class="back-to-ui-btn"
-            onclick={() => {
-                isReadingMode.value = false;
-                TransferAct["OpenBookList"]?.();
-            }}
+            onclick={backToLibrary}
         >
             ← 내 서재로 돌아가기
         </button>
