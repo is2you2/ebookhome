@@ -6,7 +6,10 @@
         id: string;
         title: string;
         author: string;
+        publisher?: string;
         price: number;
+        original_price?: number;
+        desc?: string;
         epub_url: string;
         preview_epub_url?: string;
         is_active: number;
@@ -16,6 +19,17 @@
     let books = $state<BookRecord[]>([]);
     let isLoading = $state(false);
     let isSubmitting = $state(false);
+    let isSyncing = $state(false);
+
+    // 수정 모달 상태
+    let editingBook = $state<BookRecord | null>(null);
+    let editTitle = $state("");
+    let editAuthor = $state("");
+    let editPublisher = $state("");
+    let editPrice = $state(0);
+    let editOriginalPrice = $state(0);
+    let editDesc = $state("");
+    let isUpdating = $state(false);
 
     let id = $state("");
     let title = $state("");
@@ -129,6 +143,66 @@
         });
         await loadBooks();
     }
+
+    async function handleSyncFs() {
+        if (!adminToken) return;
+        isSyncing = true;
+        try {
+            const res = await fetch("http://localhost:3000/api/admin/books/sync-fs", {
+                method: "POST",
+                headers: { Authorization: `Bearer ${adminToken}` }
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error);
+            alert(data.message);
+            await loadBooks();
+        } catch (err: any) {
+            alert(`스토리지 동기화 실패: ${err.message}`);
+        } finally {
+            isSyncing = false;
+        }
+    }
+
+    function openEditModal(b: BookRecord) {
+        editingBook = b;
+        editTitle = b.title;
+        editAuthor = b.author;
+        editPublisher = b.publisher || "";
+        editPrice = b.price || 0;
+        editOriginalPrice = b.original_price || 0;
+        editDesc = b.desc || "";
+    }
+
+    async function handleUpdateBook() {
+        if (!editingBook || !adminToken) return;
+        isUpdating = true;
+        try {
+            const res = await fetch(`http://localhost:3000/api/admin/books/${editingBook.id}`, {
+                method: "PUT",
+                headers: {
+                    "Content-Type": "application/json",
+                    Authorization: `Bearer ${adminToken}`
+                },
+                body: JSON.stringify({
+                    title: editTitle,
+                    author: editAuthor,
+                    publisher: editPublisher,
+                    price: editPrice,
+                    original_price: editOriginalPrice,
+                    desc: editDesc
+                })
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error);
+            alert("도서 정보가 성공적으로 수정되었습니다.");
+            editingBook = null;
+            await loadBooks();
+        } catch (err: any) {
+            alert(`수정 실패: ${err.message}`);
+        } finally {
+            isUpdating = false;
+        }
+    }
 </script>
 
 <div class="tab-books">
@@ -231,7 +305,12 @@
     </section>
 
     <section class="card list-section">
-        <h3>등록된 도서 목록 ({books.length}권)</h3>
+        <div class="list-header-row">
+            <h3>등록된 도서 목록 ({books.length}권)</h3>
+            <button class="btn-sync" onclick={handleSyncFs} disabled={isSyncing}>
+                {isSyncing ? "스토리지 스캔 중..." : "📂 스토리지 파일 동기화/복구"}
+            </button>
+        </div>
         <div class="table-scroll-wrap">
             <table class="admin-table">
                 <thead>
@@ -258,7 +337,12 @@
                         {#each books as b}
                             <tr>
                                 <td><code>{b.id}</code></td>
-                                <td><strong>{b.title}</strong></td>
+                                <td>
+                                    <strong>{b.title}</strong>
+                                    {#if b.title.startsWith("손상된 책 정보") || b.author.includes("복구됨")}
+                                        <span class="badge warning">복구됨: 정보 필요</span>
+                                    {/if}
+                                </td>
                                 <td>{b.author}</td>
                                 <td
                                     >{b.price
@@ -284,7 +368,12 @@
                                         {b.is_active ? "판매 중" : "숨김"}
                                     </button>
                                 </td>
-                                <td>
+                                <td class="action-cell">
+                                    <button
+                                        class="btn-edit"
+                                        onclick={() => openEditModal(b)}
+                                        >수정</button
+                                    >
                                     <button
                                         class="btn-del"
                                         onclick={() => deleteBook(b.id)}
@@ -298,6 +387,58 @@
             </table>
         </div>
     </section>
+
+    {#if editingBook}
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div class="modal-backdrop" onclick={() => (editingBook = null)}>
+            <div class="modal-card" onclick={(e) => e.stopPropagation()}>
+                <header class="modal-header">
+                    <h4>도서 정보 수정 <code>({editingBook.id})</code></h4>
+                    <button class="btn-close" onclick={() => (editingBook = null)}>✕</button>
+                </header>
+                <form
+                    onsubmit={(e) => {
+                        e.preventDefault();
+                        handleUpdateBook();
+                    }}
+                >
+                    <div class="edit-field">
+                        <label for="edit-title">도서명 *</label>
+                        <input id="edit-title" type="text" bind:value={editTitle} required />
+                    </div>
+                    <div class="edit-field">
+                        <label for="edit-author">저자명 *</label>
+                        <input id="edit-author" type="text" bind:value={editAuthor} required />
+                    </div>
+                    <div class="edit-field">
+                        <label for="edit-publisher">출판사</label>
+                        <input id="edit-publisher" type="text" bind:value={editPublisher} />
+                    </div>
+                    <div class="edit-row">
+                        <div class="edit-field">
+                            <label for="edit-price">판매가 (원)</label>
+                            <input id="edit-price" type="number" bind:value={editPrice} required />
+                        </div>
+                        <div class="edit-field">
+                            <label for="edit-orig-price">정가 (원)</label>
+                            <input id="edit-orig-price" type="number" bind:value={editOriginalPrice} />
+                        </div>
+                    </div>
+                    <div class="edit-field">
+                        <label for="edit-desc">작품 소개</label>
+                        <textarea id="edit-desc" rows="4" bind:value={editDesc}></textarea>
+                    </div>
+                    <div class="modal-actions">
+                        <button type="button" class="btn-cancel" onclick={() => (editingBook = null)}>취소</button>
+                        <button type="submit" class="btn-save" disabled={isUpdating}>
+                            {isUpdating ? "저장 중..." : "수정 완료"}
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    {/if}
 </div>
 
 <style>
@@ -428,6 +569,53 @@
         background: #262630;
         color: #777;
     }
+    .badge.warning {
+        background: rgba(255, 159, 10, 0.18);
+        color: #ff9f0a;
+        border: 1px solid rgba(255, 159, 10, 0.35);
+        margin-left: 6px;
+    }
+    .list-header-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 12px;
+    }
+    .btn-sync {
+        padding: 6px 14px;
+        background: rgba(10, 132, 255, 0.15);
+        border: 1px solid rgba(10, 132, 255, 0.4);
+        color: #0a84ff;
+        border-radius: 6px;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background 0.2s;
+    }
+    .btn-sync:hover:not(:disabled) {
+        background: rgba(10, 132, 255, 0.28);
+    }
+    .btn-sync:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+    }
+    .action-cell {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+    }
+    .btn-edit {
+        padding: 5px 10px;
+        background: rgba(10, 132, 255, 0.15);
+        border: 1px solid rgba(10, 132, 255, 0.3);
+        color: #0a84ff;
+        border-radius: 4px;
+        cursor: pointer;
+        font-size: 12px;
+    }
+    .btn-edit:hover {
+        background: rgba(10, 132, 255, 0.25);
+    }
     .status-badge {
         padding: 4px 10px;
         border-radius: 12px;
@@ -481,5 +669,114 @@
         .file-uploads-grid {
             grid-template-columns: 1fr;
         }
+    }
+
+    /* 도서 수정 모달 스타일 */
+    .modal-backdrop {
+        position: fixed;
+        top: 0;
+        left: 0;
+        width: 100vw;
+        height: 100vh;
+        background: rgba(0, 0, 0, 0.7);
+        backdrop-filter: blur(4px);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        z-index: 1000;
+        padding: 20px;
+        box-sizing: border-box;
+    }
+    .modal-card {
+        background: #1c1c24;
+        border: 1px solid #323244;
+        border-radius: 12px;
+        width: 100%;
+        max-width: 500px;
+        box-shadow: 0 16px 36px rgba(0, 0, 0, 0.6);
+        padding: 20px;
+        box-sizing: border-box;
+        color: #fff;
+    }
+    .modal-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 16px;
+        border-bottom: 1px solid #2a2a38;
+        padding-bottom: 10px;
+    }
+    .modal-header h4 {
+        margin: 0;
+        font-size: 16px;
+        color: #fff;
+    }
+    .modal-header code {
+        color: #0a84ff;
+    }
+    .btn-close {
+        background: none;
+        border: none;
+        color: #888;
+        font-size: 16px;
+        cursor: pointer;
+    }
+    .btn-close:hover {
+        color: #fff;
+    }
+    .edit-field {
+        margin-bottom: 12px;
+    }
+    .edit-field label {
+        display: block;
+        font-size: 12px;
+        color: #888;
+        margin-bottom: 4px;
+    }
+    .edit-field input,
+    .edit-field textarea {
+        width: 100%;
+        padding: 9px 12px;
+        background: #242430;
+        border: 1px solid #38384a;
+        border-radius: 6px;
+        color: #fff;
+        font-size: 13px;
+        box-sizing: border-box;
+        font-family: inherit;
+    }
+    .edit-row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+    }
+    .modal-actions {
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+        margin-top: 18px;
+    }
+    .btn-cancel {
+        padding: 8px 14px;
+        background: #2a2a36;
+        border: 1px solid #3c3c4e;
+        color: #aaa;
+        border-radius: 6px;
+        cursor: pointer;
+        font-size: 13px;
+    }
+    .btn-save {
+        padding: 8px 18px;
+        background: #0a84ff;
+        border: none;
+        color: #fff;
+        border-radius: 6px;
+        font-weight: 600;
+        cursor: pointer;
+        font-size: 13px;
+    }
+    .btn-save:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
     }
 </style>

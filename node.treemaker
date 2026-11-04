@@ -93,7 +93,7 @@
       "y": 228.85666332398887,
       "name": "db.js",
       "elType": "서버파일",
-      "description": "초기 SQLite DB 설정, WAL 모드 및 chmod 600 보안 설정, 스키마 마이그레이션(admins, users, books, payments, user_books) 및 초기 관리자 시딩 모듈",
+      "description": "초기 SQLite DB 설정, WAL 모드 및 chmod 600 보안 설정, 스키마 마이그레이션(admins, users, books, payments, user_books), 관리자 시딩 및 디스크 스토리지(/assets/books) 누락 도서 자동 복구 엔진(restoreOrphanedBooks) 탑재",
       "order": 0
     },
     {
@@ -302,6 +302,25 @@
       "name": "도서 다운로드 스트림 중계 API",
       "elType": "서버API",
       "description": "실제 스토리지/CDN 주소를 완전 은닉하고 중계하는 스트림 API(GET /api/books/:id/download, /api/books/:id/preview). 소장 권한 검증 미들웨어(requireBookOwnership)와 연동하여 미구매자의 정식 원본 요청은 즉시 403 차단",
+      "order": 0
+    },
+    {
+      "id": "story_admin_center",
+      "type": "story",
+      "x": 0.0,
+      "y": 960.0,
+      "title": "관리자 센터",
+      "content": "도서 및 파일 관리(자동 가공 및 스토리지 복구), 결제 내역, 회원 서재 지급/회수, 통계 대시보드",
+      "order": 6
+    },
+    {
+      "id": "el_admin_sync_restore",
+      "type": "element",
+      "x": 400.0,
+      "y": 700.0,
+      "name": "스토리지 자동 복구 및 도서 메타데이터 수정 API",
+      "elType": "서버API",
+      "description": "DB 초기화/재기동 시 public/assets/books 스캔하여 손상/누락 도서 자동 복구 및 관리자 수동 동기화(POST /api/admin/books/sync-fs), 도서 메타데이터 수정(PUT /api/admin/books/:id)",
       "order": 0
     }
   ],
@@ -545,6 +564,21 @@
       "id": "edge_stream_story",
       "source": "el_1794000000005",
       "target": "tree_1793767438351"
+    },
+    {
+      "id": "edge_admin_sync_index",
+      "source": "el_admin_sync_restore",
+      "target": "el_1790834974905"
+    },
+    {
+      "id": "edge_admin_sync_db",
+      "source": "el_admin_sync_restore",
+      "target": "el_1790835590388"
+    },
+    {
+      "id": "edge_admin_sync_story",
+      "source": "el_admin_sync_restore",
+      "target": "story_admin_center"
     }
   ],
   "typeConfigs": {

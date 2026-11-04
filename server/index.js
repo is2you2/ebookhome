@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const multer = require('multer');
 const JSZip = require('jszip');
 
-const { db } = require('./db');
+const { db, restoreOrphanedBooks } = require('./db');
 const {
     hashPassword,
     verifyPassword,
@@ -80,7 +80,7 @@ setInterval(() => {
 // 정적 자산 서빙 및 원본 EPUB 보호 미들웨어
 // 표지 및 맛보기는 공개 서빙, 원본 book.epub는 직접 정적 접근 차단
 // -------------------------------------------------------------
-const UPLOAD_ROOT = path.join(process.cwd(), 'public', 'assets', 'books');
+const UPLOAD_ROOT = path.join(__dirname, 'public', 'assets', 'books');
 if (!fs.existsSync(UPLOAD_ROOT)) fs.mkdirSync(UPLOAD_ROOT, { recursive: true });
 
 app.use('/assets', (req, res, next) => {
@@ -89,7 +89,7 @@ app.use('/assets', (req, res, next) => {
         return res.status(403).json({ error: '정식 도서는 구매 후 스트리밍 API를 통해 이용해 주세요.' });
     }
     next();
-}, express.static(path.join(process.cwd(), 'public', 'assets'), {
+}, express.static(path.join(__dirname, 'public', 'assets'), {
     setHeaders: (res) => {
         res.setHeader('Access-Control-Allow-Origin', '*');
         res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
@@ -351,7 +351,7 @@ app.get('/api/books/:id/download', requireBookOwnership, (req, res) => {
         const book = db.prepare('SELECT id, title, epub_url FROM books WHERE id = ?').get(bookId);
         if (!book) return res.status(404).json({ error: '도서를 찾을 수 없습니다.' });
 
-        const fullPath = path.join(process.cwd(), 'public', book.epub_url);
+        const fullPath = path.join(__dirname, 'public', book.epub_url);
         if (!fs.existsSync(fullPath)) {
             return res.status(404).json({ error: '도서 원본 파일이 서버 스토리지에 존재하지 않습니다.' });
         }
@@ -385,7 +385,7 @@ app.get('/api/books/:id/preview', (req, res) => {
 
         // 맛보기 파일 경로 지정 (없을 경우 기본 epub)
         const targetRel = book.preview_epub_url || book.epub_url;
-        const fullPath = path.join(process.cwd(), 'public', targetRel);
+        const fullPath = path.join(__dirname, 'public', targetRel);
 
         if (!fs.existsSync(fullPath)) {
             return res.status(404).json({ error: '맛보기 도서 파일이 존재하지 않습니다.' });
@@ -682,6 +682,55 @@ app.patch('/api/admin/books/:id/toggle', authenticateAdmin, (req, res) => {
         res.json({ success: true, is_active: nextState });
     } catch (err) {
         res.status(500).json({ error: '상태 변경 오류' });
+    }
+});
+
+// 🌟 도서 메타데이터(제목, 저자, 출판사, 가격, 설명) 수정 API (손상/복구된 도서 정상화 지원)
+app.put('/api/admin/books/:id', authenticateAdmin, (req, res) => {
+    const { title, author, publisher, price, original_price, desc } = req.body;
+    const bookId = req.params.id;
+
+    if (!title || !author) {
+        return res.status(400).json({ error: '도서 제목과 저자는 필수 입력 항목입니다.' });
+    }
+
+    try {
+        const book = db.prepare('SELECT id FROM books WHERE id = ?').get(bookId);
+        if (!book) return res.status(404).json({ error: '도서를 찾을 수 없습니다.' });
+
+        db.prepare(`
+            UPDATE books
+            SET title = ?, author = ?, publisher = ?, price = ?, original_price = ?, desc = ?
+            WHERE id = ?
+        `).run(
+            title,
+            author,
+            publisher || '',
+            Number(price) || 0,
+            original_price ? Number(original_price) : null,
+            desc || '',
+            bookId
+        );
+
+        res.json({ success: true, message: '도서 정보가 성공적으로 수정되었습니다.', bookId });
+    } catch (err) {
+        res.status(500).json({ error: `도서 정보 수정 실패: ${err.message}` });
+    }
+});
+
+// 🌟 디스크 스토리지 파일 동기화/복구 수동 트리거 API
+app.post('/api/admin/books/sync-fs', authenticateAdmin, (req, res) => {
+    try {
+        const recovered = restoreOrphanedBooks(db);
+        res.json({
+            success: true,
+            message: recovered.length > 0
+                ? `${recovered.length}건의 도서가 스토리지(/assets/books)로부터 복구되었습니다.`
+                : '스토리지에 추가로 복구할 누락 도서가 없습니다.',
+            recovered
+        });
+    } catch (err) {
+        res.status(500).json({ error: `스토리지 도서 동기화 실패: ${err.message}` });
     }
 });
 

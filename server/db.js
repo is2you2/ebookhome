@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const { DatabaseSync } = require('node:sqlite');
 const { hashPassword } = require('./auth');
 
-const DB_PATH = path.join(process.cwd(), 'shop.db');
+const DB_PATH = path.join(__dirname, 'shop.db');
 
 // SQLite DB 인스턴스 초기화
 const db = new DatabaseSync(DB_PATH);
@@ -114,7 +114,99 @@ db.exec(`
     }
 })();
 
+/**
+ * 🌟 [디스크 도서 자동 복구 엔진]
+ * DB 초기화/기동 시 public/assets/books 폴더를 스캔하여
+ * DB에 누락된 파일셋을 '손상된 책 정보' 임시 데이터로 자동 복구/링크 등록
+ */
+function restoreOrphanedBooks(database = db) {
+    const booksDir = path.join(__dirname, 'public', 'assets', 'books');
+    if (!fs.existsSync(booksDir)) return [];
+
+    const recoveredList = [];
+    try {
+        const entries = fs.readdirSync(booksDir, { withFileTypes: true });
+        const insertStmt = database.prepare(`
+            INSERT INTO books (
+                id, title, author, publisher, price, original_price,
+                desc, description_url, thumbnail, video_thumbnail,
+                epub_url, preview_epub_url, is_active
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+
+        for (const entry of entries) {
+            if (!entry.isDirectory()) continue;
+            const bookId = entry.name;
+
+            // 이미 DB에 존재하는지 확인
+            const exists = database.prepare('SELECT id FROM books WHERE id = ?').get(bookId);
+            if (exists) continue;
+
+            const bookFolder = path.join(booksDir, bookId);
+            const files = fs.readdirSync(bookFolder);
+
+            // 파일 매핑 감지
+            const thumbnailFile = files.find(f => /^thumbnail\.(jpe?g|png|webp)$/i.test(f)) ||
+                                  files.find(f => /\.(jpe?g|png|webp)$/i.test(f)) ||
+                                  'thumbnail.jpg';
+            const videoFile = files.find(f => /^(cover|video_thumbnail|preview)\.(mp4|webm)$/i.test(f)) ||
+                              files.find(f => /\.(mp4|webm)$/i.test(f)) ||
+                              null;
+            const descFile = files.find(f => /^(desc|description)\.txt$/i.test(f)) || null;
+            const epubFile = files.find(f => f.toLowerCase() === 'book.epub') ||
+                             files.find(f => f.toLowerCase().endsWith('.epub') && !f.toLowerCase().includes('preview')) ||
+                             'book.epub';
+            const previewFile = files.find(f => f.toLowerCase() === 'preview.epub') ||
+                                files.find(f => f.toLowerCase().includes('preview') && f.toLowerCase().endsWith('.epub')) ||
+                                null;
+
+            const thumbnailRel = `assets/books/${bookId}/${thumbnailFile}`;
+            const videoRel = videoFile ? `assets/books/${bookId}/${videoFile}` : null;
+            const descRel = descFile ? `assets/books/${bookId}/${descFile}` : null;
+            const epubRel = `assets/books/${bookId}/${epubFile}`;
+            const previewRel = previewFile ? `assets/books/${bookId}/${previewFile}` : null;
+
+            const title = `손상된 책 정보 (${bookId})`;
+            const author = '미상 (복구됨)';
+            const publisher = '미상';
+            const price = 0;
+            const originalPrice = 0;
+            const desc = `[자동 복구] DB 초기화 후 기존 파일 스토리지(/assets/books/${bookId})로부터 복원된 도서 정보입니다. 관리자 센터에서 도서명과 정보를 수정해 주세요.`;
+
+            insertStmt.run(
+                bookId,
+                title,
+                author,
+                publisher,
+                price,
+                originalPrice,
+                desc,
+                descRel,
+                thumbnailRel,
+                videoRel,
+                epubRel,
+                previewRel,
+                1
+            );
+
+            recoveredList.push({ id: bookId, title });
+        }
+
+        if (recoveredList.length > 0) {
+            console.log(`📦 [자동 복구] 스토리지에서 누락 도서 ${recoveredList.length}건을 복구하여 DB에 등록했습니다:`);
+            recoveredList.forEach(b => console.log(`   - [ID: ${b.id}] ${b.title}`));
+        }
+    } catch (err) {
+        console.error('스토리지 도서 자동 복구 중 오류 발생:', err);
+    }
+    return recoveredList;
+}
+
+// 최초 DB 로드 시 자동 복구 실행
+restoreOrphanedBooks(db);
+
 module.exports = {
     db,
-    DB_PATH
+    DB_PATH,
+    restoreOrphanedBooks
 };
