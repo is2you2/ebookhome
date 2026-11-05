@@ -97,6 +97,19 @@ db.exec(`
     FOREIGN KEY (book_id) REFERENCES books (id) ON DELETE CASCADE,
     UNIQUE(user_id, book_id)
   );
+
+  -- 사용자별 도서 열람 추적 테이블 (환불 가능 여부 판별용)
+  CREATE TABLE IF NOT EXISTS user_book_reads (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    book_id TEXT NOT NULL,
+    first_read_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    last_read_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    read_count INTEGER DEFAULT 1,
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
+    FOREIGN KEY (book_id) REFERENCES books (id) ON DELETE CASCADE,
+    UNIQUE(user_id, book_id)
+  );
 `);
 
 // 기본 관리자 계정 시딩 (admin / admin1234!)

@@ -10,18 +10,38 @@
         created_at: string;
     }
 
+    interface UserOwnedBookRecord {
+        id: string;
+        title: string;
+        author?: string;
+        price?: number;
+        purchased_at: string;
+        payment_id?: string;
+        paid_amount?: number;
+        pay_method?: string;
+        payment_status?: string;
+        is_read: number;
+        first_read_at?: string;
+        last_read_at?: string;
+        read_count?: number;
+    }
+
     let users = $state<UserRecord[]>([]);
     let selectedUser = $state<UserRecord | null>(null);
-    let userOwnedBooks = $state<
-        { id: string; title: string; purchased_at: string }[]
-    >([]);
+    let userOwnedBooks = $state<UserOwnedBookRecord[]>([]);
     let grantBookId = $state("");
 
     async function loadUsers() {
-        const res = await fetch("http://localhost:3000/api/admin/users", {
-            headers: { Authorization: `Bearer ${adminToken}` },
-        });
-        users = await res.json();
+        try {
+            const res = await fetch("http://localhost:3000/api/admin/users", {
+                headers: { Authorization: `Bearer ${adminToken}` },
+            });
+            const data = await res.json();
+            users = Array.isArray(data) ? data : [];
+        } catch (e) {
+            console.error("회원 목록 조회 실패:", e);
+            users = [];
+        }
     }
 
     $effect(() => {
@@ -30,13 +50,19 @@
 
     async function openUserModal(u: UserRecord) {
         selectedUser = u;
-        const res = await fetch(
-            `http://localhost:3000/api/admin/users/${u.id}/books`,
-            {
-                headers: { Authorization: `Bearer ${adminToken}` },
-            },
-        );
-        userOwnedBooks = await res.json();
+        try {
+            const res = await fetch(
+                `http://localhost:3000/api/admin/users/${u.id}/books`,
+                {
+                    headers: { Authorization: `Bearer ${adminToken}` },
+                },
+            );
+            const data = await res.json();
+            userOwnedBooks = Array.isArray(data) ? data : [];
+        } catch (e) {
+            console.error("소장 도서 조회 실패:", e);
+            userOwnedBooks = [];
+        }
     }
 
     async function handleGrantBook() {
@@ -57,10 +83,46 @@
         loadUsers();
     }
 
+    async function handleAdminRefundBook(book: UserOwnedBookRecord) {
+        if (!selectedUser) return;
+        const readNotice = book.is_read
+            ? `\n⚠️ 이 회원은 해당 도서를 이미 열람했습니다 (열람 ${book.read_count || 1}회, 최초 열람: ${book.first_read_at || "-"}).`
+            : `\n(현재 미열람 상태입니다.)`;
+
+        if (
+            !confirm(
+                `[${selectedUser.email}] 회원의 '${book.title}' 도서를 직권 환불 처리하시겠습니까?${readNotice}\n결제 취소(환불) 및 내 서재 회수가 동시에 진행됩니다.`,
+            )
+        )
+            return;
+
+        const res = await fetch(
+            `http://localhost:3000/api/admin/users/${selectedUser.id}/books/${book.id}/refund`,
+            {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    Authorization: `Bearer ${adminToken}`,
+                },
+                body: JSON.stringify({
+                    reason: "출판사/고객센터 관리자 직권 환불 처리",
+                }),
+            },
+        );
+        const data = await res.json();
+        if (!res.ok) {
+            alert(data.error || "환불 처리에 실패했습니다.");
+            return;
+        }
+        alert(data.message || "환불 처리가 완료되었습니다.");
+        openUserModal(selectedUser);
+        loadUsers();
+    }
+
     async function handleRevokeBook(bookId: string) {
         if (
             !selectedUser ||
-            !confirm("해당 회원의 소장 도서를 회수하시겠습니까?")
+            !confirm("결제 취소 없이 해당 회원의 소장 도서만 단순 회수하시겠습니까?")
         )
             return;
         await fetch(
@@ -109,7 +171,7 @@
                                 <button
                                     class="btn-manage"
                                     onclick={() => openUserModal(u)}
-                                    >소장 도서 관리</button
+                                    >구매 도서 / 환불 관리</button
                                 >
                             </td>
                         </tr>
@@ -119,13 +181,13 @@
         </div>
     </div>
 
-    <!-- 서재 수동 지급/회수 모달 -->
+    <!-- 서재 수동 지급/회수 및 환불 관리 모달 -->
     {#if selectedUser}
         <!-- svelte-ignore a11y_click_events_have_key_events -->
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div class="modal-backdrop" onclick={() => (selectedUser = null)}>
             <div class="modal-box" onclick={(e) => e.stopPropagation()}>
-                <h4>{selectedUser.email} 님의 소장 도서 관리</h4>
+                <h4>{selectedUser.email} 님의 구매/소장 도서 및 환불 관리</h4>
                 <div class="grant-row">
                     <input
                         type="text"
@@ -142,15 +204,51 @@
                         <li class="empty">소장 중인 도서가 없습니다.</li>
                     {/if}
                     {#each userOwnedBooks as b}
-                        <li>
-                            <span class="book-name"
-                                >{b.title} (<code>{b.id}</code>)</span
-                            >
-                            <button
-                                class="btn-revoke"
-                                onclick={() => handleRevokeBook(b.id)}
-                                >회수</button
-                            >
+                        <li class="book-item">
+                            <div class="book-meta">
+                                <div class="book-title-row">
+                                    <span class="book-name">{b.title}</span>
+                                    <code class="book-id">{b.id}</code>
+                                    {#if b.is_read}
+                                        <span class="read-pill read"
+                                            >열람함 ({b.read_count || 1}회)</span
+                                        >
+                                    {:else}
+                                        <span class="read-pill unread"
+                                            >미열람</span
+                                        >
+                                    {/if}
+                                </div>
+                                <div class="book-sub-info">
+                                    <span
+                                        >구매일: {b.purchased_at || "-"}</span
+                                    >
+                                    <span
+                                        >결제액: {(
+                                            b.paid_amount ??
+                                            b.price ??
+                                            0
+                                        ).toLocaleString()}원</span
+                                    >
+                                    {#if b.is_read && b.first_read_at}
+                                        <span
+                                            >최초 열람: {b.first_read_at}</span
+                                        >
+                                    {/if}
+                                </div>
+                            </div>
+                            <div class="book-actions">
+                                <button
+                                    class="btn-refund"
+                                    onclick={() => handleAdminRefundBook(b)}
+                                    >환불 처리</button
+                                >
+                                <button
+                                    class="btn-revoke"
+                                    onclick={() => handleRevokeBook(b.id)}
+                                    >단순 회수</button
+                                >
+                            </div>
                         </li>
                     {/each}
                 </ul>
@@ -238,6 +336,7 @@
         left: 0;
         width: 100vw;
         height: 100vh;
+        z-index: 1000;
         background: rgba(0, 0, 0, 0.7);
         display: flex;
         justify-content: center;
@@ -246,7 +345,7 @@
     }
     .modal-box {
         width: 92%;
-        max-width: 440px;
+        max-width: 580px;
         background: #1a1a22;
         border: 1px solid #323244;
         border-radius: 14px;
@@ -289,32 +388,97 @@
         list-style: none;
         padding: 0;
         margin: 0 0 16px 0;
-        max-height: 220px;
+        max-height: 320px;
         overflow-y: auto;
     }
-    .book-list li {
+    .book-list li.book-item {
         display: flex;
         justify-content: space-between;
         align-items: center;
-        padding: 8px 0;
+        padding: 12px 0;
         border-bottom: 1px solid #262634;
         font-size: 13px;
-        gap: 8px;
+        gap: 12px;
+    }
+    .book-meta {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        min-width: 0;
+        flex: 1;
+    }
+    .book-title-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
     }
     .book-name {
+        font-weight: 600;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
     }
+    .book-id {
+        font-size: 11px;
+        color: #8e8e93;
+        background: #242430;
+        padding: 1px 6px;
+        border-radius: 4px;
+    }
+    .read-pill {
+        font-size: 11px;
+        font-weight: 600;
+        padding: 2px 7px;
+        border-radius: 4px;
+    }
+    .read-pill.unread {
+        background: rgba(48, 209, 88, 0.15);
+        color: #30d158;
+    }
+    .read-pill.read {
+        background: rgba(255, 159, 10, 0.16);
+        color: #ff9f0a;
+    }
+    .book-sub-info {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        font-size: 11px;
+        color: #888;
+    }
+    .book-actions {
+        display: flex;
+        gap: 6px;
+        flex-shrink: 0;
+    }
+    .btn-refund {
+        background: rgba(255, 69, 58, 0.15);
+        border: 1px solid #ff453a;
+        color: #ff6961;
+        padding: 5px 10px;
+        border-radius: 4px;
+        cursor: pointer;
+        font-size: 11px;
+        font-weight: 600;
+        white-space: nowrap;
+    }
+    .btn-refund:hover {
+        background: rgba(255, 69, 58, 0.3);
+    }
     .btn-revoke {
         background: none;
-        border: 1px solid #ff453a;
-        color: #ff453a;
-        padding: 3px 8px;
+        border: 1px solid #555;
+        color: #aaa;
+        padding: 5px 8px;
         border-radius: 4px;
         cursor: pointer;
         font-size: 11px;
         white-space: nowrap;
+    }
+    .btn-revoke:hover {
+        border-color: #888;
+        color: #fff;
     }
     .btn-close {
         width: 100%;

@@ -111,9 +111,77 @@
     const readBook = (book: BookInfo) => {
         selectedBook = null;
         isPreviewMode.value = false;
-        currentBook.value = { ...book };
+        currentBook.value = { ...book, is_read: 1 };
         isReadingMode.value = true;
+
+        // 로컬 내 서재 리스트의 열람 상태 즉시 갱신
+        BookList = BookList.map((b) =>
+            b.id === book.id ? { ...b, is_read: 1 } : b,
+        );
+
+        // 서버 user_book_reads 테이블에 열람 이력 기록
+        if (authToken.value) {
+            fetch(`http://localhost:3000/api/books/${book.id}/read`, {
+                method: "POST",
+                headers: {
+                    Authorization: `Bearer ${authToken.value}`,
+                },
+            }).catch((err) => console.warn("열람 이력 전송 실패:", err));
+        }
     };
+
+    /** 내 서재 도서 환불 요청 (서버 user_book_reads 테이블 검사 -> 미열람 시 즉시 환불) */
+    async function handleRefundBook(book: BookInfo) {
+        if (!authToken.value) return;
+
+        if (!book.is_read) {
+            if (
+                !confirm(
+                    `'${book.title}' 도서를 환불하시겠습니까?\n(열람 이력이 없는 도서는 즉시 환불 처리됩니다.)`,
+                )
+            ) {
+                return;
+            }
+        }
+
+        try {
+            const res = await fetch(
+                "http://localhost:3000/api/payments/refund",
+                {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        Authorization: `Bearer ${authToken.value}`,
+                    },
+                    body: JSON.stringify({ bookId: book.id }),
+                },
+            );
+            const data = await res.json();
+
+            if (!res.ok) {
+                alert(data.error || "환불 처리에 실패했습니다.");
+                await loadMyBooks();
+                return;
+            }
+
+            try {
+                await indexed.removeEncryptedBook(`${book.id}_preview`);
+                await indexed.removeEncryptedBook(book.id);
+                await TransferAct["InvalidateBookCache"]?.(book.id);
+            } catch (cacheErr) {
+                console.warn("환불 도서 캐시 정리 중 경고:", cacheErr);
+            }
+
+            alert(
+                data.message ||
+                    `'${book.title}' 도서가 즉시 환불 처리되었습니다.`,
+            );
+            await loadMyBooks();
+        } catch (err: any) {
+            console.error("도서 환불 요청 오류:", err);
+            alert(`환불 요청 중 오류가 발생했습니다: ${err.message}`);
+        }
+    }
 
     const previewBook = (book: BookInfo) => {
         selectedBook = null;
@@ -183,16 +251,18 @@
                 console.warn("도서 캐시 초기화 중 경고:", cacheErr);
             }
 
+            selectedBook = null;
+
+            // 내 서재 목록 갱신 및 탭 전환을 먼저 완료한 뒤 알림 표시 (모달 전환 중 alert 블로킹으로 인한 레이어 먹통 방지)
+            await loadMyBooks();
+            activeTab = "myBooks";
+            await new Promise((r) => setTimeout(r, 50));
+
             alert(
                 bookPrice > 0
                     ? `'${book.title}' 도서 결제가 완료되었습니다!`
                     : `'${book.title}' 무료 도서가 내 서재에 추가되었습니다!`
             );
-            selectedBook = null;
-
-            // 내 서재 목록 갱신 및 탭 전환
-            await loadMyBooks();
-            activeTab = "myBooks";
         } catch (err: any) {
             console.error("결제 처리 에러:", err);
             alert(`결제 처리 중 오류가 발생했습니다: ${err.message}`);
@@ -270,7 +340,7 @@
 </div>
 
 {#if !isReadingMode.value}
-    <div class="ui-overlay" transition:fade>
+    <div class="ui-overlay" in:fade={{ duration: 150 }}>
         <main class="dashboard-box">
             <header class="tab-header">
                 <button
@@ -364,7 +434,10 @@
                                     </div>
                                 </div>
                                 <button
+                                    type="button"
                                     class="buy-action-btn"
+                                    onpointerdown={(e) => e.stopPropagation()}
+                                    onmousedown={(e) => e.stopPropagation()}
                                     onclick={(e) => {
                                         e.stopPropagation();
                                         handleBuy(book);
@@ -441,7 +514,38 @@
                                         <div class="book-info">
                                             <h3>{book.title}</h3>
                                             <p class="author">{book.author}</p>
+                                            <div class="read-status-row">
+                                                {#if book.is_read}
+                                                    <span
+                                                        class="read-badge read"
+                                                        >열람함</span
+                                                    >
+                                                {:else}
+                                                    <span
+                                                        class="read-badge unread"
+                                                        >미열람 · 환불가능</span
+                                                    >
+                                                {/if}
+                                            </div>
                                         </div>
+                                        <button
+                                            type="button"
+                                            class="refund-action-btn {book.is_read
+                                                ? 'is-read'
+                                                : ''}"
+                                            onpointerdown={(e) =>
+                                                e.stopPropagation()}
+                                            onmousedown={(e) =>
+                                                e.stopPropagation()}
+                                            onclick={(e) => {
+                                                e.stopPropagation();
+                                                handleRefundBook(book);
+                                            }}
+                                        >
+                                            {book.is_read
+                                                ? "환불 안내"
+                                                : "즉시 환불"}
+                                        </button>
                                     </div>
                                 {/each}
                             </div>
@@ -538,7 +642,7 @@
                 <!-- svelte-ignore a11y_no_static_element_interactions -->
                 <div
                     class="modal-backdrop"
-                    transition:fade={{ duration: 150 }}
+                    in:fade={{ duration: 150 }}
                     onclick={() => (openModal = null)}
                 >
                     <article
@@ -617,11 +721,12 @@
     }
 
     #canvas-container {
-        position: absolute;
+        position: fixed;
         top: 0;
         left: 0;
         width: 100%;
         height: 100%;
+        z-index: 15;
         pointer-events: none;
     }
 
@@ -646,11 +751,13 @@
     }
 
     .ui-overlay {
-        position: absolute;
+        position: fixed;
         top: 0;
         left: 0;
         width: 100%;
         height: 100%;
+        z-index: 20;
+        pointer-events: auto;
         display: flex;
         justify-content: center;
         align-items: center;
@@ -739,6 +846,7 @@
     }
 
     .book-card {
+        position: relative;
         background: rgba(255, 255, 255, 0.03);
         border: 1px solid rgba(255, 255, 255, 0.06);
         border-radius: 14px;
@@ -747,14 +855,14 @@
         display: flex;
         flex-direction: column;
         transition:
-            transform 0.2s,
             background 0.2s,
-            border-color 0.2s;
+            border-color 0.2s,
+            box-shadow 0.2s;
     }
     .book-card:hover {
-        transform: translateY(-4px);
         background: rgba(255, 255, 255, 0.07);
-        border-color: rgba(255, 255, 255, 0.18);
+        border-color: rgba(255, 255, 255, 0.22);
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
     }
 
     .book-cover {
@@ -764,12 +872,14 @@
         border-radius: 8px;
         overflow: hidden;
         margin-bottom: 12px;
+        pointer-events: none;
     }
     .cover-media {
         width: 100%;
         height: 100%;
         object-fit: cover;
         display: block;
+        pointer-events: none;
     }
 
     .book-info {
@@ -811,6 +921,9 @@
     }
 
     .buy-action-btn {
+        position: relative;
+        z-index: 2;
+        pointer-events: auto;
         width: 100%;
         padding: 8px;
         margin-top: 10px;
@@ -825,6 +938,60 @@
     }
     .buy-action-btn:hover {
         background: #e6e6e6;
+    }
+
+    .read-status-row {
+        margin-top: auto;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding-top: 4px;
+    }
+    .read-badge {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 6px;
+        font-size: 11px;
+        font-weight: 600;
+    }
+    .read-badge.unread {
+        background: rgba(48, 209, 88, 0.16);
+        color: #30d158;
+        border: 1px solid rgba(48, 209, 88, 0.32);
+    }
+    .read-badge.read {
+        background: rgba(255, 255, 255, 0.08);
+        color: rgba(255, 255, 255, 0.55);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+    }
+
+    .refund-action-btn {
+        position: relative;
+        z-index: 2;
+        pointer-events: auto;
+        width: 100%;
+        padding: 7px 8px;
+        margin-top: 8px;
+        border-radius: 8px;
+        border: 1px solid rgba(255, 69, 58, 0.45);
+        background: rgba(255, 69, 58, 0.14);
+        color: #ff6961;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: all 0.2s;
+    }
+    .refund-action-btn:hover {
+        background: rgba(255, 69, 58, 0.28);
+    }
+    .refund-action-btn.is-read {
+        border-color: rgba(255, 255, 255, 0.14);
+        background: rgba(255, 255, 255, 0.05);
+        color: rgba(255, 255, 255, 0.5);
+    }
+    .refund-action-btn.is-read:hover {
+        background: rgba(255, 255, 255, 0.1);
+        color: rgba(255, 255, 255, 0.75);
     }
 
     .empty-state {
@@ -906,6 +1073,7 @@
         left: 0;
         width: 100%;
         height: 100%;
+        z-index: 200;
         background: rgba(0, 0, 0, 0.65);
         display: flex;
         justify-content: center;

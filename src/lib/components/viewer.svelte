@@ -1063,6 +1063,7 @@
 
     const onPointerCancel = (e: PointerEvent) => {
       activePointers.delete(e.pointerId);
+      domElement.releasePointerCapture?.(e.pointerId);
       if (activeDrawingSession && activePointers.size === 0) {
         commitActiveStroke(activeDrawingSession);
         activeDrawingSession = null;
@@ -3426,6 +3427,7 @@
         background-color: black;
         position: relative;
         overflow: hidden;
+        pointer-events: {isReadingMode.value ? 'auto' : 'none'};
     "
 >
   <!-- 🌟 최상단 2D 그리기 레이어 (그리기 모드에서만 활성화, 페이지 전환 직전에 3D 텍스처로 베이킹) -->
@@ -3443,7 +3445,7 @@
     ></canvas>
   {/if}
 
-  {#if isEPubLoaded}
+  {#if isReadingMode.value && isEPubLoaded}
     <button
       onclick={UserWantInputPageNumber}
       class="element-button"
@@ -3690,12 +3692,12 @@
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
       class="guide-modal-backdrop"
-      transition:fade={{ duration: 150 }}
+      in:fade={{ duration: 150 }}
       onclick={() => (showBuyGuideModal = false)}
     >
       <div
         class="guide-modal-card"
-        transition:scale={{ start: 0.95, duration: 180 }}
+        in:scale={{ start: 0.95, duration: 180 }}
         onclick={(e) => e.stopPropagation()}
       >
         <div class="guide-icon">📖</div>

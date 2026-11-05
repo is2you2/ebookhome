@@ -62,12 +62,12 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
     class="detail-backdrop"
-    transition:fade={{ duration: 150 }}
+    in:fade={{ duration: 150 }}
     onclick={onclose}
 >
     <div
         class="detail-card"
-        transition:scale={{ start: 0.96, duration: 180 }}
+        in:scale={{ start: 0.96, duration: 180 }}
         onclick={(e) => e.stopPropagation()}
     >
         <button class="close-btn" onclick={onclose}>✕</button>

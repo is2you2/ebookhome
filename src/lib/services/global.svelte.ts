@@ -15,6 +15,12 @@ export interface BookInfo {
     rating?: number;                // 🌟 평점 (예: 4.8)
     rating_count?: number;          // 🌟 리뷰/평점 수
     purchase_time?: number;
+    purchased_at?: string;
+    payment_id?: string;
+    is_read?: number | boolean;
+    first_read_at?: string;
+    last_read_at?: string;
+    read_count?: number;
     last_view?: number;
     user_read?: number;
     progress?: number;

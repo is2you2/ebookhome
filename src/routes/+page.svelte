@@ -26,14 +26,12 @@
   });
 </script>
 
-<div style="height: 100%;">
+<div style="position: fixed; inset: 0; width: 100%; height: 100%; z-index: 1;">
   <Viewer />
 </div>
 
 {#if status.value === "main"}
-  <div transition:fade>
-    <Main />
-  </div>
+  <Main />
 {/if}
 
 <Toast />

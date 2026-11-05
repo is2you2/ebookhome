@@ -47,7 +47,7 @@
     }
 </script>
 
-<div class="admin-wrapper" transition:fade={{ duration: 150 }}>
+<div class="admin-wrapper" in:fade={{ duration: 150 }}>
     {#if !adminToken}
         <div class="login-card">
             <h2>관리자 시스템 접속</h2>
@@ -149,6 +149,7 @@
         left: 0;
         width: 100vw;
         height: 100vh;
+        z-index: 100;
         background: #0f0f11;
         color: #f1f1f1;
         display: flex;

@@ -30,6 +30,15 @@ app.use(cors());
 // -------------------------------------------------------------
 const rateLimitMap = new Map();
 function rateLimitTracker(req, res, next) {
+    // CORS Preflight(OPTIONS), 정적 미디어(/assets), 방문 통계(/api/analytics) 요청은 빈도 제한 집계에서 제외
+    if (
+        req.method === 'OPTIONS' ||
+        req.path.startsWith('/assets') ||
+        req.path.startsWith('/api/analytics')
+    ) {
+        return next();
+    }
+
     const ip = req.ip || req.socket.remoteAddress || 'unknown';
     const now = Date.now();
     const windowMs = 60 * 1000;             // 1분
@@ -55,10 +64,10 @@ function rateLimitTracker(req, res, next) {
         record.blockedUntil = 0;
     } else {
         record.count += 1;
-        if (record.count > 60) {
+        if (record.count > 300) {
             record.blockedUntil = now + blockDurationMs;
             return res.status(429).json({
-                error: '1분에 60회 이상 요청이 감지되어 10분간 요청이 차단되었습니다.'
+                error: '단시간 내 과도한 요청이 감지되어 잠시 요청이 제한되었습니다.'
             });
         }
     }
@@ -324,15 +333,18 @@ app.get('/api/books/:id', (req, res) => {
     }
 });
 
-// 3. 내 서재 소장 도서 목록 조회 (Bearer 토큰 필요)
+// 3. 내 서재 소장 도서 목록 조회 (Bearer 토큰 필요, 도서 열람 여부 포함)
 app.get('/api/users/me/books', authenticateToken, (req, res) => {
     try {
         const books = db.prepare(`
             SELECT b.id, b.title, b.author, b.publisher, b.price, b.desc,
                    b.description_url, b.thumbnail, b.video_thumbnail, b.epub_url,
-                   b.preview_epub_url, ub.purchased_at, ub.payment_id
+                   b.preview_epub_url, ub.purchased_at, ub.payment_id,
+                   CASE WHEN ubr.id IS NOT NULL THEN 1 ELSE 0 END as is_read,
+                   ubr.first_read_at, ubr.last_read_at, COALESCE(ubr.read_count, 0) as read_count
             FROM books b
             INNER JOIN user_books ub ON b.id = ub.book_id
+            LEFT JOIN user_book_reads ubr ON ub.user_id = ubr.user_id AND ub.book_id = ubr.book_id
             WHERE ub.user_id = ?
             ORDER BY ub.purchased_at DESC
         `).all(req.user.id);
@@ -340,6 +352,34 @@ app.get('/api/users/me/books', authenticateToken, (req, res) => {
     } catch (err) {
         console.error('내 서재 도서 목록 조회 에러:', err);
         res.status(500).json({ error: '내 서재 도서 목록 조회 실패' });
+    }
+});
+
+// 🌟 사용자별 특정 도서 열람 기록 헬퍼 함수
+function recordBookRead(userId, bookId) {
+    if (!userId || !bookId) return;
+    try {
+        db.prepare(`
+            INSERT INTO user_book_reads (user_id, book_id, first_read_at, last_read_at, read_count)
+            VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 1)
+            ON CONFLICT(user_id, book_id) DO UPDATE SET
+                last_read_at = CURRENT_TIMESTAMP,
+                read_count = read_count + 1
+        `).run(userId, bookId);
+    } catch (err) {
+        console.error('도서 열람 이력 기록 오류:', err);
+    }
+}
+
+// 3-1. 구매 도서 열람 시작 기록 API (클라이언트 캐시 열람 시에도 열람 이력 보장)
+app.post('/api/books/:id/read', requireBookOwnership, (req, res) => {
+    const bookId = req.params.id;
+    try {
+        recordBookRead(req.user.id, bookId);
+        res.json({ success: true, is_read: 1 });
+    } catch (err) {
+        console.error('도서 열람 기록 실패:', err);
+        res.status(500).json({ error: '도서 열람 상태 기록 실패' });
     }
 });
 
@@ -355,6 +395,9 @@ app.get('/api/books/:id/download', requireBookOwnership, (req, res) => {
         if (!fs.existsSync(fullPath)) {
             return res.status(404).json({ error: '도서 원본 파일이 서버 스토리지에 존재하지 않습니다.' });
         }
+
+        // 구매 도서 원본 다운로드 스트리밍 시 열람 이력 자동 기록
+        recordBookRead(req.user.id, bookId);
 
         const stat = fs.statSync(fullPath);
         res.writeHead(200, {
@@ -578,9 +621,16 @@ app.post('/api/payments/complete', authenticateToken, async (req, res) => {
         `).run(paymentId, req.user.id, bookId, amount, payMethod, JSON.stringify(verifiedPayment));
 
         db.prepare(`
-            INSERT OR IGNORE INTO user_books (user_id, book_id, payment_id)
-            VALUES (?, ?, ?)
+            INSERT INTO user_books (user_id, book_id, payment_id, purchased_at)
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(user_id, book_id) DO UPDATE SET
+                payment_id = excluded.payment_id,
+                purchased_at = CURRENT_TIMESTAMP
         `).run(req.user.id, bookId, paymentId);
+
+        // 재구매 시 이전 열람 기록 초기화하여 신규 미열람 상태로 시작
+        db.prepare('DELETE FROM user_book_reads WHERE user_id = ? AND book_id = ?')
+            .run(req.user.id, bookId);
 
         res.json({
             success: true,
@@ -591,6 +641,90 @@ app.post('/api/payments/complete', authenticateToken, async (req, res) => {
     } catch (err) {
         console.error('결제 검증 오류:', err);
         res.status(500).json({ error: `결제 검증 처리 실패: ${err.message}` });
+    }
+});
+
+// 🌟 PortOne V2 결제 취소 연동 및 DB 환불 공통 헬퍼
+async function cancelPortOnePaymentIfNeeded(paymentId, amount, reason) {
+    if (
+        paymentId &&
+        !String(paymentId).startsWith('free_') &&
+        !String(paymentId).startsWith('manual_grant_') &&
+        Number(amount) > 0 &&
+        PORTONE_API_SECRET &&
+        PORTONE_API_SECRET !== 'your_portone_v2_api_secret_here'
+    ) {
+        const cancelRes = await fetch(`https://api.portone.io/payments/${encodeURIComponent(paymentId)}/cancel`, {
+            method: 'POST',
+            headers: {
+                'Authorization': `PortOne ${PORTONE_API_SECRET}`,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ reason: reason || '도서 환불 요청' })
+        });
+        if (!cancelRes.ok) {
+            const errText = await cancelRes.text();
+            throw new Error(`포트원 결제 취소 API 실패: ${errText}`);
+        }
+    }
+}
+
+// 🌟 사용자 직접 환불 API (user_book_reads 테이블 검사 -> 미열람 시 즉시 환불 처리)
+app.post('/api/payments/refund', authenticateToken, async (req, res) => {
+    const { bookId } = req.body;
+    if (!bookId) {
+        return res.status(400).json({ error: '환불할 도서 식별자(bookId)가 필요합니다.' });
+    }
+
+    try {
+        const userBook = db.prepare(`
+            SELECT ub.*, b.title, b.price
+            FROM user_books ub
+            LEFT JOIN books b ON ub.book_id = b.id
+            WHERE ub.user_id = ? AND ub.book_id = ?
+        `).get(req.user.id, bookId);
+
+        if (!userBook) {
+            return res.status(404).json({ error: '소장 중인 도서 내역을 찾을 수 없습니다.' });
+        }
+
+        // 1. user_book_reads 테이블에서 해당 사용자의 열람 이력 검사
+        const readRecord = db.prepare(`
+            SELECT id, first_read_at, last_read_at, read_count
+            FROM user_book_reads
+            WHERE user_id = ? AND book_id = ?
+        `).get(req.user.id, bookId);
+
+        if (readRecord) {
+            return res.status(400).json({
+                error: '이미 열람한 도서는 직접 환불할 수 없습니다. 기타 사유로 환불을 원하시는 경우 출판사(고객센터)로 전화 문의해 주세요.',
+                isRead: true,
+                firstReadAt: readRecord.first_read_at
+            });
+        }
+
+        // 2. 미열람 상태 확인 완료 -> 결제 내역 조회 및 즉시 환불 처리
+        const payment = userBook.payment_id
+            ? db.prepare('SELECT * FROM payments WHERE payment_id = ?').get(userBook.payment_id)
+            : db.prepare("SELECT * FROM payments WHERE user_id = ? AND book_id = ? AND status = 'PAID' ORDER BY created_at DESC LIMIT 1").get(req.user.id, bookId);
+
+        if (payment && payment.status === 'PAID') {
+            await cancelPortOnePaymentIfNeeded(payment.payment_id, payment.amount, '구매자 미열람 직접 환불');
+            db.prepare("UPDATE payments SET status = 'CANCELLED' WHERE id = ?").run(payment.id);
+        }
+
+        // 3. 소장 도서 및 열람 이력 테이블에서 제거
+        db.prepare('DELETE FROM user_books WHERE user_id = ? AND book_id = ?').run(req.user.id, bookId);
+        db.prepare('DELETE FROM user_book_reads WHERE user_id = ? AND book_id = ?').run(req.user.id, bookId);
+
+        res.json({
+            success: true,
+            message: `'${userBook.title || bookId}' 도서가 미열람 확인되어 즉시 환불 처리되었습니다.`,
+            bookId
+        });
+    } catch (err) {
+        console.error('사용자 도서 환불 처리 에러:', err);
+        res.status(500).json({ error: `환불 처리 중 오류가 발생했습니다: ${err.message}` });
     }
 });
 
@@ -836,10 +970,15 @@ app.delete('/api/admin/books/:id', authenticateAdmin, (req, res) => {
 app.get('/api/admin/payments', authenticateAdmin, (req, res) => {
     try {
         const payments = db.prepare(`
-            SELECT p.*, u.email as user_email, b.title as book_title
+            SELECT p.*, u.email as user_email, b.title as book_title,
+                   CASE WHEN ubr.id IS NOT NULL THEN 1 ELSE 0 END as is_read,
+                   ubr.first_read_at, COALESCE(ubr.read_count, 0) as read_count,
+                   CASE WHEN ub.id IS NOT NULL THEN 1 ELSE 0 END as is_owned
             FROM payments p
             LEFT JOIN users u ON p.user_id = u.id
             LEFT JOIN books b ON p.book_id = b.id
+            LEFT JOIN user_book_reads ubr ON p.user_id = ubr.user_id AND p.book_id = ubr.book_id
+            LEFT JOIN user_books ub ON p.user_id = ub.user_id AND p.book_id = ub.book_id
             ORDER BY p.created_at DESC
             LIMIT 200
         `).all();
@@ -850,7 +989,7 @@ app.get('/api/admin/payments', authenticateAdmin, (req, res) => {
 });
 
 // -------------------------------------------------------------
-// [관리자 API] 4. 회원 관리 및 서재 수동 지급/회수
+// [관리자 API] 4. 회원 관리 및 서재 수동 지급/회수/환불
 // -------------------------------------------------------------
 app.get('/api/admin/users', authenticateAdmin, (req, res) => {
     try {
@@ -871,10 +1010,17 @@ app.get('/api/admin/users', authenticateAdmin, (req, res) => {
 app.get('/api/admin/users/:userId/books', authenticateAdmin, (req, res) => {
     try {
         const books = db.prepare(`
-            SELECT b.id, b.title, ub.purchased_at
+            SELECT b.id, b.title, b.author, b.price,
+                   ub.purchased_at, ub.payment_id,
+                   p.amount as paid_amount, p.pay_method, p.status as payment_status,
+                   CASE WHEN ubr.id IS NOT NULL THEN 1 ELSE 0 END as is_read,
+                   ubr.first_read_at, ubr.last_read_at, COALESCE(ubr.read_count, 0) as read_count
             FROM books b
             INNER JOIN user_books ub ON b.id = ub.book_id
+            LEFT JOIN payments p ON ub.payment_id = p.payment_id
+            LEFT JOIN user_book_reads ubr ON ub.user_id = ubr.user_id AND ub.book_id = ubr.book_id
             WHERE ub.user_id = ?
+            ORDER BY ub.purchased_at DESC
         `).all(req.params.userId);
         res.json(books);
     } catch (err) {
@@ -887,15 +1033,62 @@ app.post('/api/admin/users/:userId/books', authenticateAdmin, (req, res) => {
     try {
         db.prepare('INSERT OR IGNORE INTO user_books (user_id, book_id, payment_id) VALUES (?, ?, ?)')
             .run(req.params.userId, bookId, `manual_grant_${Date.now()}`);
+        db.prepare('DELETE FROM user_book_reads WHERE user_id = ? AND book_id = ?')
+            .run(req.params.userId, bookId);
         res.json({ success: true, message: '도서가 수동 지급되었습니다.' });
     } catch (err) {
         res.status(500).json({ error: '도서 수동 지급 실패' });
     }
 });
 
+// 🌟 관리자 직권 도서 환불 처리 API (출판사/고객센터 유선 환불 요청 등 열람 여부 무관 환불 지원)
+app.post('/api/admin/users/:userId/books/:bookId/refund', authenticateAdmin, async (req, res) => {
+    const { userId, bookId } = req.params;
+    const { reason } = req.body || {};
+
+    try {
+        const userBook = db.prepare(`
+            SELECT ub.*, b.title
+            FROM user_books ub
+            LEFT JOIN books b ON ub.book_id = b.id
+            WHERE ub.user_id = ? AND ub.book_id = ?
+        `).get(userId, bookId);
+
+        const payment = userBook?.payment_id
+            ? db.prepare('SELECT * FROM payments WHERE payment_id = ?').get(userBook.payment_id)
+            : db.prepare("SELECT * FROM payments WHERE user_id = ? AND book_id = ? AND status = 'PAID' ORDER BY created_at DESC LIMIT 1").get(userId, bookId);
+
+        if (!userBook && !payment) {
+            return res.status(404).json({ error: '해당 사용자의 도서 구매/소장 내역을 찾을 수 없습니다.' });
+        }
+
+        if (payment && payment.status === 'PAID') {
+            await cancelPortOnePaymentIfNeeded(
+                payment.payment_id,
+                payment.amount,
+                reason || '관리자 직권 환불 처리 (고객센터/출판사 문의)'
+            );
+            db.prepare("UPDATE payments SET status = 'CANCELLED' WHERE id = ?").run(payment.id);
+        }
+
+        db.prepare('DELETE FROM user_books WHERE user_id = ? AND book_id = ?').run(userId, bookId);
+        db.prepare('DELETE FROM user_book_reads WHERE user_id = ? AND book_id = ?').run(userId, bookId);
+
+        res.json({
+            success: true,
+            message: `'${userBook?.title || bookId}' 도서의 환불 및 서재 회수 처리가 완료되었습니다.`
+        });
+    } catch (err) {
+        console.error('관리자 도서 환불 처리 오류:', err);
+        res.status(500).json({ error: `관리자 환불 처리 실패: ${err.message}` });
+    }
+});
+
 app.delete('/api/admin/users/:userId/books/:bookId', authenticateAdmin, (req, res) => {
     try {
         db.prepare('DELETE FROM user_books WHERE user_id = ? AND book_id = ?')
+            .run(req.params.userId, req.params.bookId);
+        db.prepare('DELETE FROM user_book_reads WHERE user_id = ? AND book_id = ?')
             .run(req.params.userId, req.params.bookId);
         res.json({ success: true, message: '도서가 회수되었습니다.' });
     } catch (err) {
