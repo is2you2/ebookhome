@@ -26,6 +26,37 @@
 
     type ModalType = "business" | "terms" | "privacy" | "license" | null;
     let openModal = $state<ModalType>(null);
+    let documentText = $state("");
+    let documentLoading = $state(false);
+    let documentError = $state("");
+    let documentRequestId = 0;
+
+    const documentPaths: Record<Exclude<ModalType, null>, string> = {
+        business: "/documents/business-info.txt",
+        terms: "/documents/terms.txt",
+        privacy: "/documents/privacy-policy.txt",
+        license: "/documents/open-source-licenses.txt",
+    };
+
+    async function openDocument(type: Exclude<ModalType, null>) {
+        const requestId = ++documentRequestId;
+        openModal = type;
+        documentText = "";
+        documentError = "";
+        documentLoading = true;
+        try {
+            const response = await fetch(documentPaths[type]);
+            if (!response.ok) throw new Error("문서를 불러오지 못했습니다.");
+            const text = await response.text();
+            if (requestId === documentRequestId) documentText = text;
+        } catch {
+            if (requestId === documentRequestId) {
+                documentError = "문서를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.";
+            }
+        } finally {
+            if (requestId === documentRequestId) documentLoading = false;
+        }
+    }
 
     let selectedBook = $state<BookInfo | null>(null);
     let isProcessingPayment = $state<boolean>(false);
@@ -591,7 +622,7 @@
                                     <span>사업자 정보 확인</span>
                                     <button
                                         class="text-btn"
-                                        onclick={() => (openModal = "business")}
+                                        onclick={() => openDocument("business")}
                                         >보기</button
                                     >
                                 </li>
@@ -599,7 +630,7 @@
                                     <span>이용약관 및 운영정책</span>
                                     <button
                                         class="text-btn"
-                                        onclick={() => (openModal = "terms")}
+                                        onclick={() => openDocument("terms")}
                                         >보기</button
                                     >
                                 </li>
@@ -607,7 +638,7 @@
                                     <span>개인정보 처리방침</span>
                                     <button
                                         class="text-btn"
-                                        onclick={() => (openModal = "privacy")}
+                                        onclick={() => openDocument("privacy")}
                                         >보기</button
                                     >
                                 </li>
@@ -615,7 +646,7 @@
                                     <span>오픈소스 라이선스</span>
                                     <button
                                         class="text-btn"
-                                        onclick={() => (openModal = "license")}
+                                        onclick={() => openDocument("license")}
                                         >보기</button
                                     >
                                 </li>
@@ -664,33 +695,12 @@
                             >
                         </div>
                         <div class="modal-body">
-                            {#if openModal === "business"}
-                                <p><strong>상호:</strong> 윗샘과아랫샘</p>
-                                <p><strong>대표자:</strong> 최정훈</p>
-                                <p>
-                                    <strong>사업자등록번호:</strong> 123-45-67890
-                                </p>
-                                <p>
-                                    <strong>통신판매업신고:</strong> 2026-서울강남-0000
-                                </p>
-                                <p>
-                                    <strong>고객센터:</strong> support@oobooks.com
-                                </p>
-                            {:else if openModal === "license"}
-                                <p>
-                                    본 소프트웨어는 다음의 오픈소스 패키지를
-                                    활용하여 개발되었습니다.
-                                </p>
-                                <ul>
-                                    <li>Svelte 5 (MIT License)</li>
-                                    <li>Three.js (MIT License)</li>
-                                    <li>PortOne Browser SDK (Apache-2.0)</li>
-                                </ul>
+                            {#if documentLoading}
+                                <p>문서를 불러오는 중입니다.</p>
+                            {:else if documentError}
+                                <p role="alert">{documentError}</p>
                             {:else}
-                                <p>
-                                    제 1조 (목적) 본 약관은 서비스 제공자와
-                                    이용자 간의 권리 및 의무를 규정합니다...
-                                </p>
+                                <pre class="document-text">{documentText}</pre>
                             {/if}
                         </div>
                     </article>
@@ -1131,6 +1141,14 @@
         font-size: 14px;
         line-height: 1.6;
         color: rgba(255, 255, 255, 0.8);
+    }
+
+    .document-text {
+        margin: 0;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        font: inherit;
+        line-height: 1.7;
     }
     .auth-action-btn {
         margin-top: 10px;

@@ -1,0 +1,355 @@
+오픈소스 소프트웨어 라이선스 고지
+생성일: 2026-11-12
+
+이 서비스는 다음 npm 패키지를 사용합니다. package.json/package-lock.json과 설치된 패키지 메타데이터를 기준으로 생성했으며, 오래된 패키지는 함께 제공된 LICENSE 파일에서 식별자를 보완했습니다.
+직접 의존성, 전이 의존성, 개발 의존성을 포함합니다. 배포 전 실제 산출물에 포함된 패키지와 각 패키지의 LICENSE/NOTICE 원문을 대조해 주세요.
+“라이선스 확인 필요”로 표시된 패키지는 해당 배포물의 라이선스 고지를 별도로 확인해야 합니다.
+
+패키지·버전·라이선스 항목: 346개
+
+- @babel/runtime@7.29.7 (MIT) | package-lock.json
+- @dimforge/rapier3d-compat@0.12.0 (Apache-2.0) | package-lock.json
+- @emnapi/core@1.10.0 (MIT) | package-lock.json
+- @emnapi/runtime@1.10.0 (MIT) | package-lock.json
+- @emnapi/wasi-threads@1.2.1 (MIT) | package-lock.json
+- @jridgewell/gen-mapping@0.3.13 (MIT) | package-lock.json
+- @jridgewell/remapping@2.3.5 (MIT) | package-lock.json
+- @jridgewell/resolve-uri@3.1.2 (MIT) | package-lock.json
+- @jridgewell/sourcemap-codec@1.5.5 (MIT) | package-lock.json
+- @jridgewell/trace-mapping@0.3.31 (MIT) | package-lock.json
+- @napi-rs/wasm-runtime@1.1.4 (MIT) | package-lock.json
+- @nodelib/fs.scandir@2.1.5 (MIT) | server/package-lock.json
+- @nodelib/fs.stat@2.0.5 (MIT) | server/package-lock.json
+- @nodelib/fs.walk@1.2.8 (MIT) | server/package-lock.json
+- @oxc-project/types@0.132.0 (MIT) | package-lock.json
+- @polka/url@1.0.0-next.29 (MIT) | package-lock.json
+- @portone/browser-sdk@0.1.13 ((MIT OR Apache-2.0)) | package-lock.json
+- @rolldown/binding-android-arm64@1.0.2 (MIT) | package-lock.json
+- @rolldown/binding-darwin-arm64@1.0.2 (MIT) | package-lock.json
+- @rolldown/binding-darwin-x64@1.0.2 (MIT) | package-lock.json
+- @rolldown/binding-freebsd-x64@1.0.2 (MIT) | package-lock.json
+- @rolldown/binding-linux-arm-gnueabihf@1.0.2 (MIT) | package-lock.json
+- @rolldown/binding-linux-arm64-gnu@1.0.2 (MIT) | package-lock.json
+- @rolldown/binding-linux-arm64-musl@1.0.2 (MIT) | package-lock.json
+- @rolldown/binding-linux-ppc64-gnu@1.0.2 (MIT) | package-lock.json
+- @rolldown/binding-linux-s390x-gnu@1.0.2 (MIT) | package-lock.json
+- @rolldown/binding-linux-x64-gnu@1.0.2 (MIT) | package-lock.json
+- @rolldown/binding-linux-x64-musl@1.0.2 (MIT) | package-lock.json
+- @rolldown/binding-openharmony-arm64@1.0.2 (MIT) | package-lock.json
+- @rolldown/binding-wasm32-wasi@1.0.2 (MIT) | package-lock.json
+- @rolldown/binding-win32-arm64-msvc@1.0.2 (MIT) | package-lock.json
+- @rolldown/binding-win32-x64-msvc@1.0.2 (MIT) | package-lock.json
+- @rolldown/pluginutils@1.0.1 (MIT) | package-lock.json
+- @standard-schema/spec@1.1.0 (MIT) | package-lock.json
+- @sveltejs/acorn-typescript@1.0.10 (MIT) | package-lock.json
+- @sveltejs/adapter-auto@7.0.1 (MIT) | package-lock.json
+- @sveltejs/adapter-static@3.0.10 (MIT) | package-lock.json
+- @sveltejs/kit@2.61.1 (MIT) | package-lock.json
+- @sveltejs/vite-plugin-svelte@7.1.2 (MIT) | package-lock.json
+- @tweenjs/tween.js@23.1.3 (MIT) | package-lock.json
+- @tybys/wasm-util@0.10.2 (MIT) | package-lock.json
+- @types/cookie@0.6.0 (MIT) | package-lock.json
+- @types/estree@1.0.9 (MIT) | package-lock.json
+- @types/stats.js@0.17.4 (MIT) | package-lock.json
+- @types/three@0.184.1 (MIT) | package-lock.json
+- @types/trusted-types@2.0.7 (MIT) | package-lock.json
+- @types/webxr@0.5.24 (MIT) | package-lock.json
+- accepts@1.3.8 (MIT) | package-lock.json
+- accepts@2.0.0 (MIT) | server/package-lock.json
+- acorn@8.16.0 (MIT) | package-lock.json
+- append-field@1.0.0 (MIT) | package-lock.json, server/package-lock.json
+- archiver-utils@2.1.0 (MIT) | server/package-lock.json
+- archiver-utils@3.0.4 (MIT) | server/package-lock.json
+- archiver@5.3.2 (MIT) | server/package-lock.json
+- argparse@1.0.10 (MIT) | package-lock.json
+- aria-query@5.3.1 (Apache-2.0) | package-lock.json
+- array-flatten@1.1.1 (MIT) | package-lock.json
+- asn1@0.1.11 (MIT) | package-lock.json
+- assert-plus@0.1.5 (MIT) | package-lock.json
+- async@0.9.2 (MIT) | package-lock.json
+- async@3.2.6 (MIT) | server/package-lock.json
+- automation-events@7.1.19 (MIT) | package-lock.json
+- aws-sign2@0.5.0 (Apache-2.0) | package-lock.json
+- axobject-query@4.1.0 (Apache-2.0) | package-lock.json
+- balanced-match@1.0.2 (MIT) | package-lock.json, server/package-lock.json
+- base64-js@1.5.1 (MIT) | server/package-lock.json
+- bl@4.1.0 (MIT) | server/package-lock.json
+- body-parser@1.20.5 (MIT) | package-lock.json
+- body-parser@2.3.0 (MIT) | server/package-lock.json
+- boom@0.4.2 (BSD) | package-lock.json
+- brace-expansion@1.1.15 (MIT) | package-lock.json
+- brace-expansion@1.1.21 (MIT) | server/package-lock.json
+- brace-expansion@2.1.7 (MIT) | server/package-lock.json
+- braces@3.0.3 (MIT) | server/package-lock.json
+- buffer-crc32@0.2.13 (MIT) | server/package-lock.json
+- buffer@5.7.1 (MIT) | server/package-lock.json
+- busboy@1.6.0 (MIT) | package-lock.json, server/package-lock.json
+- bytes@3.1.2 (MIT) | package-lock.json, server/package-lock.json
+- call-bind-apply-helpers@1.0.2 (MIT) | package-lock.json, server/package-lock.json
+- call-bound@1.0.4 (MIT) | package-lock.json, server/package-lock.json
+- caxa@3.0.1 (MIT) | server/package-lock.json
+- chokidar@4.0.3 (MIT) | package-lock.json
+- clsx@2.1.1 (MIT) | package-lock.json
+- combined-stream@0.0.7 (MIT) | package-lock.json
+- commander@9.5.0 (MIT) | server/package-lock.json
+- compress-commons@4.1.2 (MIT) | server/package-lock.json
+- concat-map@0.0.1 (MIT) | package-lock.json, server/package-lock.json
+- content-disposition@0.5.4 (MIT) | package-lock.json
+- content-disposition@2.0.1 (MIT) | server/package-lock.json
+- content-type@1.0.5 (MIT) | package-lock.json
+- content-type@2.1.0 (MIT) | server/package-lock.json
+- cookie-signature@1.0.7 (MIT) | package-lock.json
+- cookie-signature@1.2.2 (MIT) | server/package-lock.json
+- cookie@0.6.0 (MIT) | package-lock.json
+- cookie@0.7.2 (MIT) | package-lock.json, server/package-lock.json
+- core-util-is@1.0.3 (MIT) | package-lock.json, server/package-lock.json
+- cors@2.8.6 (MIT) | server/package-lock.json
+- crc-32@1.2.2 (Apache-2.0) | server/package-lock.json
+- crc32-stream@4.0.3 (MIT) | server/package-lock.json
+- cross-spawn@7.0.6 (MIT) | server/package-lock.json
+- cryptiles@0.2.2 (BSD) | package-lock.json
+- crypto-random-string@5.0.0 (MIT) | server/package-lock.json
+- ctype@0.5.3 (MIT) | package-lock.json
+- debug@2.6.9 (MIT) | package-lock.json
+- debug@4.4.3 (MIT) | server/package-lock.json
+- dedent@0.7.0 (MIT) | server/package-lock.json
+- deepmerge@4.3.1 (MIT) | package-lock.json
+- delayed-stream@0.0.5 (MIT) | package-lock.json
+- depd@2.0.0 (MIT) | package-lock.json, server/package-lock.json
+- destroy@1.2.0 (MIT) | package-lock.json
+- detect-libc@2.1.2 (Apache-2.0) | package-lock.json
+- devalue@5.8.1 (MIT) | package-lock.json
+- dir-glob@3.0.1 (MIT) | server/package-lock.json
+- dotenv@16.6.1 (BSD-2-Clause) | server/package-lock.json
+- dotenv@18.0.8 (BSD-2-Clause) | package-lock.json
+- dunder-proto@1.0.1 (MIT) | package-lock.json, server/package-lock.json
+- ee-first@1.1.1 (MIT) | package-lock.json, server/package-lock.json
+- encodeurl@2.0.0 (MIT) | package-lock.json, server/package-lock.json
+- end-of-stream@1.4.5 (MIT) | server/package-lock.json
+- entities@1.1.2 (BSD-2-Clause) | package-lock.json
+- es-define-property@1.0.1 (MIT) | package-lock.json, server/package-lock.json
+- es-errors@1.3.0 (MIT) | package-lock.json, server/package-lock.json
+- es-object-atoms@1.1.2 (MIT) | package-lock.json, server/package-lock.json
+- escape-html@1.0.3 (MIT) | package-lock.json, server/package-lock.json
+- esm-env@1.2.2 (MIT) | package-lock.json
+- esrap@2.2.9 (MIT) | package-lock.json
+- etag@1.8.1 (MIT) | package-lock.json, server/package-lock.json
+- execa@6.1.0 (MIT) | server/package-lock.json
+- express@4.22.2 (MIT) | package-lock.json
+- express@5.3.0 (MIT) | server/package-lock.json
+- fast-glob@3.3.3 (MIT) | server/package-lock.json
+- fastq@1.20.3 (ISC) | server/package-lock.json
+- fdir@6.5.0 (MIT) | package-lock.json
+- fflate@0.8.3 (MIT) | package-lock.json
+- fill-range@7.1.1 (MIT) | server/package-lock.json
+- finalhandler@1.3.2 (MIT) | package-lock.json
+- finalhandler@2.1.1 (MIT) | server/package-lock.json
+- forever-agent@0.5.2 (Apache-2.0) | package-lock.json
+- form-data@0.1.4 (MIT) | package-lock.json
+- forwarded@0.2.0 (MIT) | package-lock.json, server/package-lock.json
+- fresh@0.5.2 (MIT) | package-lock.json
+- fresh@2.0.0 (MIT) | server/package-lock.json
+- fs-constants@1.0.0 (MIT) | server/package-lock.json
+- fs-extra@10.1.0 (MIT) | server/package-lock.json
+- fs.realpath@1.0.0 (ISC) | package-lock.json, server/package-lock.json
+- fsevents@2.3.3 (MIT) | package-lock.json
+- function-bind@1.1.2 (MIT) | package-lock.json, server/package-lock.json
+- get-intrinsic@1.3.0 (MIT) | package-lock.json, server/package-lock.json
+- get-proto@1.0.1 (MIT) | package-lock.json, server/package-lock.json
+- get-stream@6.0.1 (MIT) | server/package-lock.json
+- glob-parent@5.1.2 (ISC) | server/package-lock.json
+- glob@7.2.3 (ISC) | package-lock.json, server/package-lock.json
+- globby@13.2.2 (MIT) | server/package-lock.json
+- gopd@1.2.0 (MIT) | package-lock.json, server/package-lock.json
+- graceful-fs@4.2.11 (ISC) | package-lock.json, server/package-lock.json
+- has-symbols@1.1.0 (MIT) | package-lock.json, server/package-lock.json
+- hasown@2.0.3 (MIT) | package-lock.json
+- hasown@2.0.4 (MIT) | server/package-lock.json
+- hawk@1.1.1 (BSD) | package-lock.json
+- hoek@0.9.1 (BSD) | package-lock.json
+- http-errors@2.0.1 (MIT) | package-lock.json, server/package-lock.json
+- http-signature@0.10.1 (MIT) | package-lock.json
+- human-signals@3.0.1 (Apache-2.0) | server/package-lock.json
+- iconv-lite@0.4.24 (MIT) | package-lock.json
+- iconv-lite@0.7.3 (MIT) | server/package-lock.json
+- ieee754@1.2.1 (BSD-3-Clause) | server/package-lock.json
+- ignore@5.3.2 (MIT) | server/package-lock.json
+- immediate@3.0.6 (MIT) | package-lock.json, server/package-lock.json
+- inflight@1.0.6 (ISC) | package-lock.json, server/package-lock.json
+- inherits@2.0.4 (ISC) | package-lock.json, server/package-lock.json
+- ipaddr.js@1.9.1 (MIT) | package-lock.json, server/package-lock.json
+- is-extglob@2.1.1 (MIT) | server/package-lock.json
+- is-glob@4.0.3 (MIT) | server/package-lock.json
+- is-number@7.0.0 (MIT) | server/package-lock.json
+- is-promise@4.0.0 (MIT) | server/package-lock.json
+- is-reference@3.0.3 (MIT) | package-lock.json
+- is-stream@3.0.0 (MIT) | server/package-lock.json
+- isarray@1.0.0 (MIT) | package-lock.json, server/package-lock.json
+- isexe@2.0.0 (ISC) | server/package-lock.json
+- json-stringify-safe@5.0.1 (ISC) | package-lock.json
+- jsonfile@6.2.1 (MIT) | server/package-lock.json
+- jszip@3.10.1 ((MIT OR GPL-3.0-or-later)) | package-lock.json
+- jszip@3.10.2 ((MIT OR GPL-3.0-or-later)) | server/package-lock.json
+- kleur@4.1.5 (MIT) | package-lock.json
+- lazystream@1.0.1 (MIT) | server/package-lock.json
+- lie@3.3.0 (MIT) | package-lock.json, server/package-lock.json
+- lightningcss-android-arm64@1.32.0 (MPL-2.0) | package-lock.json
+- lightningcss-darwin-arm64@1.32.0 (MPL-2.0) | package-lock.json
+- lightningcss-darwin-x64@1.32.0 (MPL-2.0) | package-lock.json
+- lightningcss-freebsd-x64@1.32.0 (MPL-2.0) | package-lock.json
+- lightningcss-linux-arm-gnueabihf@1.32.0 (MPL-2.0) | package-lock.json
+- lightningcss-linux-arm64-gnu@1.32.0 (MPL-2.0) | package-lock.json
+- lightningcss-linux-arm64-musl@1.32.0 (MPL-2.0) | package-lock.json
+- lightningcss-linux-x64-gnu@1.32.0 (MPL-2.0) | package-lock.json
+- lightningcss-linux-x64-musl@1.32.0 (MPL-2.0) | package-lock.json
+- lightningcss-win32-arm64-msvc@1.32.0 (MPL-2.0) | package-lock.json
+- lightningcss-win32-x64-msvc@1.32.0 (MPL-2.0) | package-lock.json
+- lightningcss@1.32.0 (MPL-2.0) | package-lock.json
+- linkify-it@1.2.4 (MIT) | package-lock.json
+- locate-character@3.0.0 (MIT) | package-lock.json
+- lodash.defaults@4.2.0 (MIT) | server/package-lock.json
+- lodash.difference@4.5.0 (MIT) | server/package-lock.json
+- lodash.flatten@4.4.0 (MIT) | server/package-lock.json
+- lodash.isplainobject@4.0.6 (MIT) | server/package-lock.json
+- lodash.union@4.6.0 (MIT) | server/package-lock.json
+- lodash@4.18.1 (MIT) | package-lock.json
+- magic-string@0.30.21 (MIT) | package-lock.json
+- markdown-it@4.4.0 (MIT) | package-lock.json
+- math-intrinsics@1.1.0 (MIT) | package-lock.json, server/package-lock.json
+- mdn-links@0.1.0 (MIT) | package-lock.json
+- mdurl@1.0.1 (MIT) | package-lock.json
+- media-typer@0.3.0 (MIT) | package-lock.json, server/package-lock.json
+- media-typer@1.1.1 (MIT) | server/package-lock.json
+- merge-descriptors@1.0.3 (MIT) | package-lock.json
+- merge-descriptors@2.0.0 (MIT) | server/package-lock.json
+- merge-stream@2.0.0 (MIT) | server/package-lock.json
+- merge2@1.4.1 (MIT) | server/package-lock.json
+- meshoptimizer@1.1.1 (MIT) | package-lock.json
+- methods@1.1.2 (MIT) | package-lock.json
+- micromatch@4.0.8 (MIT) | server/package-lock.json
+- mime-db@1.52.0 (MIT) | package-lock.json, server/package-lock.json
+- mime-db@1.54.0 (MIT) | server/package-lock.json
+- mime-types@1.0.2 (MIT) | package-lock.json
+- mime-types@2.1.35 (MIT) | package-lock.json, server/package-lock.json
+- mime-types@3.0.2 (MIT) | server/package-lock.json
+- mime@1.2.11 (MIT) | package-lock.json
+- mime@1.6.0 (MIT) | package-lock.json
+- mimic-fn@4.0.0 (MIT) | server/package-lock.json
+- minimatch@3.1.5 (ISC) | package-lock.json, server/package-lock.json
+- minimatch@5.1.9 (ISC) | server/package-lock.json
+- mri@1.2.0 (MIT) | package-lock.json
+- mrmime@2.0.1 (MIT) | package-lock.json
+- ms@2.0.0 (MIT) | package-lock.json
+- ms@2.1.3 (MIT) | package-lock.json, server/package-lock.json
+- multer@2.4.0 (MIT) | package-lock.json
+- multer@2.5.0 (MIT) | server/package-lock.json
+- nanoid@3.3.12 (MIT) | package-lock.json
+- negotiator@0.6.3 (MIT) | package-lock.json
+- negotiator@1.1.0 (MIT) | server/package-lock.json
+- node-uuid@1.4.8 (MIT) | package-lock.json
+- normalize-path@3.0.0 (MIT) | server/package-lock.json
+- npm-run-path@5.3.0 (MIT) | server/package-lock.json
+- oauth-sign@0.3.0 (Apache-2.0) | package-lock.json
+- object-assign@4.1.1 (MIT) | server/package-lock.json
+- object-inspect@1.13.4 (MIT) | package-lock.json, server/package-lock.json
+- obug@2.1.1 (MIT) | package-lock.json
+- on-finished@2.4.1 (MIT) | package-lock.json, server/package-lock.json
+- once@1.4.0 (ISC) | package-lock.json, server/package-lock.json
+- onetime@6.0.0 (MIT) | server/package-lock.json
+- p5.sound@0.3.0 (LGPL-2.1) | package-lock.json
+- pako@1.0.11 ((MIT AND Zlib)) | package-lock.json, server/package-lock.json
+- parseurl@1.3.3 (MIT) | package-lock.json, server/package-lock.json
+- path-is-absolute@1.0.1 (MIT) | package-lock.json, server/package-lock.json
+- path-key@3.1.1 (MIT) | server/package-lock.json
+- path-key@4.0.0 (MIT) | server/package-lock.json
+- path-to-regexp@0.1.13 (MIT) | package-lock.json
+- path-to-regexp@8.4.2 (MIT) | server/package-lock.json
+- path-type@4.0.0 (MIT) | server/package-lock.json
+- picocolors@1.1.1 (ISC) | package-lock.json
+- picomatch@2.3.2 (MIT) | server/package-lock.json
+- picomatch@4.0.4 (MIT) | package-lock.json
+- postcss@8.5.15 (MIT) | package-lock.json
+- process-nextick-args@2.0.1 (MIT) | package-lock.json, server/package-lock.json
+- proxy-addr@2.0.7 (MIT) | package-lock.json
+- proxy-addr@2.0.8 (MIT) | server/package-lock.json
+- qs@1.0.2 (BSD) | package-lock.json
+- qs@6.15.2 (BSD-3-Clause) | package-lock.json
+- qs@6.16.1 (BSD-3-Clause) | server/package-lock.json
+- queue-microtask@1.2.3 (MIT) | server/package-lock.json
+- range-parser@1.2.1 (MIT) | package-lock.json
+- range-parser@1.3.0 (MIT) | server/package-lock.json
+- raw-body@2.5.3 (MIT) | package-lock.json
+- raw-body@3.0.2 (MIT) | server/package-lock.json
+- readable-stream@2.3.8 (MIT) | package-lock.json, server/package-lock.json
+- readable-stream@3.6.2 (MIT) | server/package-lock.json
+- readdir-glob@1.1.3 (Apache-2.0) | server/package-lock.json
+- readdirp@4.1.2 (MIT) | package-lock.json
+- request@2.40.0 (Apache-2.0) | package-lock.json
+- reusify@1.1.0 (MIT) | server/package-lock.json
+- rimraf@2.7.1 (ISC) | package-lock.json
+- rolldown@1.0.2 (MIT) | package-lock.json
+- router@2.2.0 (MIT) | server/package-lock.json
+- run-parallel@1.2.0 (MIT) | server/package-lock.json
+- sade@1.8.1 (MIT) | package-lock.json
+- safe-buffer@5.1.2 (MIT) | package-lock.json, server/package-lock.json
+- safe-buffer@5.2.1 (MIT) | package-lock.json, server/package-lock.json
+- safer-buffer@2.1.2 (MIT) | package-lock.json, server/package-lock.json
+- send@0.19.2 (MIT) | package-lock.json
+- send@1.2.1 (MIT) | server/package-lock.json
+- serve-static@1.16.3 (MIT) | package-lock.json
+- serve-static@2.2.1 (MIT) | server/package-lock.json
+- set-cookie-parser@3.1.0 (MIT) | package-lock.json
+- setimmediate@1.0.5 (MIT) | package-lock.json, server/package-lock.json
+- setprototypeof@1.2.0 (ISC) | package-lock.json, server/package-lock.json
+- shebang-command@2.0.0 (MIT) | server/package-lock.json
+- shebang-regex@3.0.0 (MIT) | server/package-lock.json
+- side-channel-list@1.0.1 (MIT) | package-lock.json, server/package-lock.json
+- side-channel-map@1.0.1 (MIT) | package-lock.json, server/package-lock.json
+- side-channel-weakmap@1.0.2 (MIT) | package-lock.json, server/package-lock.json
+- side-channel@1.1.0 (MIT) | package-lock.json
+- side-channel@1.1.1 (MIT) | server/package-lock.json
+- signal-exit@3.0.7 (ISC) | server/package-lock.json
+- sirv@3.0.2 (MIT) | package-lock.json
+- slash@4.0.0 (MIT) | server/package-lock.json
+- sntp@0.2.4 (BSD) | package-lock.json
+- source-map-js@1.2.1 (BSD-3-Clause) | package-lock.json
+- sprintf-js@1.0.3 (BSD-3-Clause) | package-lock.json
+- standardized-audio-context@25.3.77 (MIT) | package-lock.json
+- statuses@2.0.2 (MIT) | package-lock.json, server/package-lock.json
+- streamsearch@1.1.0 (MIT) | package-lock.json, server/package-lock.json
+- string_decoder@1.1.1 (MIT) | package-lock.json, server/package-lock.json
+- string_decoder@1.3.0 (MIT) | server/package-lock.json
+- stringstream@0.0.6 (MIT) | package-lock.json
+- strip-final-newline@3.0.0 (MIT) | server/package-lock.json
+- svelte-check@4.4.8 (MIT) | package-lock.json
+- svelte@5.55.9 (MIT) | package-lock.json
+- tar-stream@2.2.0 (MIT) | server/package-lock.json
+- three@0.184.0 (MIT) | package-lock.json
+- tinyglobby@0.2.16 (MIT) | package-lock.json
+- tldts-core@7.4.0 (MIT) | package-lock.json
+- tldts@7.4.0 (MIT) | package-lock.json
+- to-regex-range@5.0.1 (MIT) | server/package-lock.json
+- toidentifier@1.0.1 (MIT) | package-lock.json, server/package-lock.json
+- tone@15.1.22 (MIT) | package-lock.json
+- totalist@3.0.1 (MIT) | package-lock.json
+- tough-cookie@6.0.1 (BSD-3-Clause) | package-lock.json
+- tslib@2.8.1 (0BSD) | package-lock.json
+- tunnel-agent@0.4.3 (Apache-2.0) | package-lock.json
+- type-fest@2.19.0 ((MIT OR CC0-1.0)) | server/package-lock.json
+- type-is@1.6.18 (MIT) | package-lock.json, server/package-lock.json
+- type-is@2.1.0 (MIT) | server/package-lock.json
+- typescript@6.0.3 (Apache-2.0) | package-lock.json
+- uc.micro@1.0.6 (MIT) | package-lock.json
+- universalify@2.0.1 (MIT) | server/package-lock.json
+- unpipe@1.0.0 (MIT) | package-lock.json, server/package-lock.json
+- util-deprecate@1.0.2 (MIT) | package-lock.json, server/package-lock.json
+- utils-merge@1.0.1 (MIT) | package-lock.json
+- vary@1.1.2 (MIT) | package-lock.json, server/package-lock.json
+- vite@8.0.14 (MIT) | package-lock.json
+- vitefu@1.1.3 (MIT) | package-lock.json
+- which@2.0.2 (ISC) | server/package-lock.json
+- wrappy@1.0.2 (ISC) | package-lock.json, server/package-lock.json
+- yui@3.18.1 (BSD) | package-lock.json
+- yuidocjs@0.10.2 (BSD-3-Clause) | package-lock.json
+- zimmerframe@1.1.4 (MIT) | package-lock.json
+- zip-stream@4.1.1 (MIT) | server/package-lock.json
