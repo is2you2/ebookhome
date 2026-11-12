@@ -2,26 +2,40 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { DatabaseSync } = require('node:sqlite');
-const { hashPassword } = require('./auth');
+const { hashPassword, verifyPassword } = require('./auth');
 
 const DB_PATH = path.join(__dirname, 'shop.db');
+process.umask(0o077);
 
-// SQLite DB 인스턴스 초기화
+function setOwnerOnly(filePath) {
+    try {
+        fs.chmodSync(filePath, 0o600);
+    } catch (err) {
+        if (process.platform === 'win32') {
+            console.warn('SQLite file permissions are managed by the Windows ACL:', err.message);
+            return;
+        }
+        throw new Error(`Unable to restrict SQLite file permissions for ${filePath}: ${err.message}`);
+    }
+}
+
+// Protect the containing directory, database, and SQLite sidecar files.
+try { fs.mkdirSync(path.dirname(DB_PATH), { recursive: true, mode: 0o700 }); } catch {}
 const db = new DatabaseSync(DB_PATH);
 
 // 보안 설정: 소유자만 읽기/쓰기 가능하도록 600 권한 적용 (리눅스/유닉스)
-try {
-    fs.chmodSync(DB_PATH, 0o600);
-} catch (e) {
-    // 권한 변경 실패 시 경고 로그 (윈도우 환경 등 호환)
-    console.warn('DB 파일 권한 설정 건너뜀:', e.message);
-}
+setOwnerOnly(DB_PATH);
 
 // WAL 모드 활성화 및 외래키 제약조건 켜기
 db.exec(`
   PRAGMA journal_mode = WAL;
   PRAGMA foreign_keys = ON;
+  PRAGMA busy_timeout = 5000;
+  PRAGMA trusted_schema = OFF;
 `);
+for (const suffix of ['', '-wal', '-shm']) {
+    if (fs.existsSync(DB_PATH + suffix)) setOwnerOnly(DB_PATH + suffix);
+}
 
 // -------------------------------------------------------------
 // 데이터베이스 스키마 정의
@@ -47,6 +61,7 @@ db.exec(`
     provider TEXT DEFAULT 'local',
     provider_id TEXT,
     is_active INTEGER DEFAULT 1,
+    auth_version INTEGER NOT NULL DEFAULT 0,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     deleted_at DATETIME
   );
@@ -110,20 +125,48 @@ db.exec(`
     FOREIGN KEY (book_id) REFERENCES books (id) ON DELETE CASCADE,
     UNIQUE(user_id, book_id)
   );
+
+  CREATE TABLE IF NOT EXISTS auth_rate_limits (
+    rate_key TEXT PRIMARY KEY,
+    count INTEGER NOT NULL,
+    window_start INTEGER NOT NULL,
+    blocked_until INTEGER NOT NULL DEFAULT 0
+  );
 `);
 
-// 기본 관리자 계정 시딩 (admin / admin1234!)
+for (const [table, column] of [['users', 'auth_version'], ['admins', 'auth_version']]) {
+    const columns = db.prepare(`PRAGMA table_info(${table})`).all();
+    if (!columns.some((entry) => entry.name === column)) {
+        db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
+    }
+}
+
+// Seed the first administrator only from explicitly configured deployment secrets.
 (async () => {
     try {
-        const adminCheck = db.prepare('SELECT id FROM admins LIMIT 1').get();
-        if (!adminCheck) {
-            const { salt, hash } = await hashPassword('admin1234!');
-            db.prepare('INSERT INTO admins (login_id, password_hash, salt, name) VALUES (?, ?, ?, ?)')
-                .run('admin', hash, salt, '최고관리자');
-            console.log('초기 관리자 계정이 생성되었습니다: admin / admin1234!');
+        const legacyAdmin = db.prepare("SELECT id, password_hash, salt FROM admins WHERE login_id = 'admin'").get();
+        if (legacyAdmin && await verifyPassword('admin1234!', legacyAdmin.salt, legacyAdmin.password_hash)) {
+            db.prepare('DELETE FROM admins WHERE id = ?').run(legacyAdmin.id);
+            console.error('Removed the unchanged default administrator credential. Provision a new admin with environment secrets.');
         }
     } catch (err) {
-        console.error('관리자 계정 시딩 실패:', err);
+        console.error('Legacy administrator credential check failed:', err.message);
+    }
+    const loginId = process.env.ADMIN_LOGIN_ID;
+    const password = process.env.ADMIN_PASSWORD;
+    if (!loginId && !password) return;
+    if (!loginId || typeof password !== 'string' || password.length < 16) {
+        console.error('ADMIN_LOGIN_ID and ADMIN_PASSWORD (at least 16 characters) must both be configured.');
+        return;
+    }
+    try {
+        if (db.prepare('SELECT id FROM admins LIMIT 1').get()) return;
+        const { salt, hash } = await hashPassword(password);
+        db.prepare('INSERT INTO admins (login_id, password_hash, salt, name) VALUES (?, ?, ?, ?)')
+            .run(loginId.slice(0, 100), hash, salt, '최고관리자');
+        console.log('Initial administrator provisioned from environment configuration.');
+    } catch (err) {
+        console.error('Administrator provisioning failed:', err.message);
     }
 })();
 

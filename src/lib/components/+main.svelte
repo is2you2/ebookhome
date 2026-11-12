@@ -216,6 +216,7 @@
                         email: currentUser.value?.email || "customer@example.com",
                         fullName: currentUser.value?.email ? currentUser.value.email.split("@")[0] : "구매자",
                     },
+                    customData: { userId: currentUser.value?.id, bookId: book.id },
                 });
 
                 if (response?.code != null) {

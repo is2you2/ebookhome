@@ -7,7 +7,12 @@ const scryptAsync = util.promisify(crypto.scrypt);
 
 // 보안 강화: 서버 기동 시마다 256비트 무작위 시크릿 키를 생성하여 메모리에 보관
 // (서버 재시작 시 기존 토큰을 일괄 무효화하여 탈취된 토큰 영구 재사용 방지)
-const JWT_SECRET = crypto.randomBytes(32).toString('hex');
+const secretValue = process.env.JWT_SECRET;
+if (!secretValue || Buffer.byteLength(secretValue) < 32) {
+    throw new Error('JWT_SECRET must be configured with at least 32 bytes of secret material.');
+}
+const JWT_SECRET = secretValue;
+const JWT_ISSUER = process.env.JWT_ISSUER || 'ebookhome';
 
 // Base64Url 인코딩/디코딩 헬퍼
 function base64UrlEncode(str) {
@@ -53,7 +58,8 @@ async function verifyPassword(password, salt, storedHash) {
 function generateToken(payload, expiresIn = 7 * 24 * 60 * 60) {
     const header = { alg: 'HS256', typ: 'JWT' };
     const exp = Math.floor(Date.now() / 1000) + expiresIn;
-    const body = { ...payload, exp };
+    const now = Math.floor(Date.now() / 1000);
+    const body = { ...payload, iat: now, exp, iss: JWT_ISSUER, jti: crypto.randomUUID() };
 
     const encodedHeader = base64UrlEncode(JSON.stringify(header));
     const encodedBody = base64UrlEncode(JSON.stringify(body));
@@ -93,12 +99,16 @@ function verifyToken(token) {
     }
 
     try {
+        const header = JSON.parse(base64UrlDecode(encodedHeader));
+        if (header.alg !== 'HS256' || header.typ !== 'JWT') return null;
         const payload = JSON.parse(base64UrlDecode(encodedBody));
 
         // 만료 시간 검사
-        if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) {
+        const now = Math.floor(Date.now() / 1000);
+        if (!Number.isInteger(payload.exp) || payload.exp <= now || payload.iss !== JWT_ISSUER || !Number.isInteger(payload.iat) || payload.iat > now + 60) {
             return null; // 토큰 만료
         }
+        if (!Number.isSafeInteger(payload.id) || payload.id <= 0) return null;
 
         return payload;
     } catch {
@@ -120,8 +130,18 @@ function authenticateToken(req, res, next) {
     }
 
     const decoded = verifyToken(token);
-    if (!decoded) {
+    if (!decoded || decoded.role === 'admin') {
         return res.status(403).json({ error: '유효하지 않거나 만료된 세션입니다. 다시 로그인해 주세요.' });
+    }
+
+    try {
+        const { db } = require('./db');
+        const user = db.prepare('SELECT is_active, auth_version FROM users WHERE id = ?').get(decoded.id);
+        if (!user || user.is_active !== 1 || user.auth_version !== decoded.authVersion) {
+            return res.status(403).json({ error: '유효하지 않거나 만료된 세션입니다. 다시 로그인해 주세요.' });
+        }
+    } catch {
+        return res.status(503).json({ error: '인증을 확인할 수 없습니다.' });
     }
 
     // 🌟 클라이언트가 보낸 파라미터 대신 검증된 토큰의 유저 정보를 주입
@@ -136,7 +156,14 @@ function optionalAuthenticateToken(req, res, next) {
     const authHeader = req.headers['authorization'];
     if (authHeader && authHeader.startsWith('Bearer ')) {
         const token = authHeader.slice(7);
-        req.user = verifyToken(token);
+        const decoded = verifyToken(token);
+        if (decoded && !decoded.role) {
+            try {
+                const { db } = require('./db');
+                const user = db.prepare('SELECT is_active, auth_version FROM users WHERE id = ?').get(decoded.id);
+                req.user = user?.is_active === 1 && user.auth_version === decoded.authVersion ? decoded : null;
+            } catch { req.user = null; }
+        }
     }
     next();
 }

@@ -165,13 +165,13 @@ export async function loginUser(email: string, password: string, serverUrl: stri
 /**
  * 카카오 소셜 로그인 요청
  */
-export async function socialLogin(provider: string, providerId: string, email?: string, serverUrl: string = "http://localhost:3000") {
+export async function socialLogin(provider: string, accessToken: string, serverUrl: string = "http://localhost:3000") {
     isServerLoading.value = true;
     try {
         const response = await fetch(`${serverUrl}/api/auth/social`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ provider, providerId, email }),
+            body: JSON.stringify({ provider, accessToken }),
         });
 
         const data = await response.json();

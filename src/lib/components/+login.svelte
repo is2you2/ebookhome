@@ -66,32 +66,14 @@
         isLoading = true;
         Kakao.Auth.login({
             success: function (authObj: any) {
-                Kakao.API.request({
-                    url: "/v2/user/me",
-                    success: async function (res: any) {
-                        const providerId = res.id.toString();
-                        const kakaoEmail = res.kakao_account?.email;
-
-                        const result = await socialLogin(
-                            "kakao",
-                            providerId,
-                            kakaoEmail,
-                            SERVER_URL,
-                        );
-
-                        if (result.success) {
-                            status.value = "main";
-                            onsuccess?.();
-                        } else {
-                            alert(result.error);
-                        }
-                        isLoading = false;
-                    },
-                    fail: (err: any) => {
-                        console.error(err);
-                        isLoading = false;
-                    },
-                });
+                socialLogin("kakao", authObj.access_token, SERVER_URL).then((result) => {
+                    if (result.success) {
+                        status.value = "main";
+                        onsuccess?.();
+                    } else {
+                        alert(result.error);
+                    }
+                }).finally(() => { isLoading = false; });
             },
             fail: (err: any) => {
                 console.error(err);
