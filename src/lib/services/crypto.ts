@@ -16,7 +16,8 @@ async function deriveKey(secret: string): Promise<CryptoKey> {
 }
 
 /**
- * EPUB 원본 ArrayBuffer를 AES-GCM으로 암호화 [12바이트 IV + 암호문]
+ * EPUB 원본 ArrayBuffer를 AES-GCM으로 난독화해 저장 [12바이트 IV + 암호문].
+ * 키가 클라이언트에 있으므로 DRM이나 복사 방지 수단은 아니다.
  */
 export async function encryptBuffer(buffer: ArrayBuffer, secretKey: string): Promise<ArrayBuffer> {
     const key = await deriveKey(secretKey);

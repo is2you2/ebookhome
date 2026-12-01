@@ -19,7 +19,7 @@
   } from "$lib/services/global.svelte";
   import { indexed } from "$lib/services/indexed.svelte";
   import { encryptBuffer, decryptBuffer } from "$lib/services/crypto";
-  import { getAssetUrl, authToken } from "$lib/services/server.svelte";
+  import { getAssetUrl } from "$lib/services/server.svelte";
 
   interface PageInfo {
     root: any;
@@ -35,7 +35,7 @@
     thumbnail: string;
     video_thumbnail?: string; // 영상 표지 경로 (cover.mp4)
     epub_url: string; // 정식 원본 EPUB 경로 (book.epub)
-    preview_epub_url?: string; // 🌟 서버가 자동 생성한 5페이지 맛보기 EPUB 경로 (preview.epub)
+    preview_epub_url?: string;
     author: string;
     publisher?: string; // 🌟 출판사
     price?: number; // 판매가
@@ -97,7 +97,7 @@
   let LookCoverStatus = $state("idle");
   let CurrentBookInfo: BookInfo;
 
-  // 🌟 [보안 및 메모리 코어] RAM 상에서만 유지되는 비공개 객체들
+  // Viewer state and transient page data are kept in memory
   let inMemoryZip: JSZip | null = null;
   let inMemoryThumbnails: THREE.Texture[] = [];
   let highResTextures: Map<string, THREE.Texture> = new Map();
@@ -148,7 +148,7 @@
     // 🌟 같은 책을 미리보기 후 방금 구매하여 다시 여는 경우:
     // 3D 책 오브젝트(AllPages)를 닫거나 파괴하지 않고 정식 도서 데이터 및 5페이지 이후 텍스처만 즉시 재로드
     if (isSameBook && AllPages.length > 0) {
-      await LoadEpubSecurely(info, {
+      await loadEpubWithCache(info, {
         reuseExistingPages: true,
         forceReloadCache: isCacheInvalidated,
       });
@@ -180,7 +180,7 @@
 
     // 🌟 2. 이전 책 정리가 완전히 끝난 후 안전하게 새 책 로드
     clearHighResCache([], true);
-    await LoadEpubSecurely(info, { forceReloadCache: isCacheInvalidated });
+    await loadEpubWithCache(info, { forceReloadCache: isCacheInvalidated });
   }
 
   async function initThreeWithGLB(container: HTMLDivElement) {
@@ -1468,13 +1468,8 @@
     syncUndoRedoCounts();
 
     try {
-      const headers: Record<string, string> = {};
-      if (authToken.value) {
-        headers["Authorization"] = `Bearer ${authToken.value}`;
-      }
       const res = await fetch(
-        `http://localhost:3000/api/books/${encodeURIComponent(bookId)}/drawings`,
-        { headers },
+        `/api/books/${encodeURIComponent(bookId)}/drawings`,
       );
       if (!res.ok) return;
       const data = await res.json();
@@ -1505,11 +1500,8 @@
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
       };
-      if (authToken.value) {
-        headers["Authorization"] = `Bearer ${authToken.value}`;
-      }
       const res = await fetch(
-        `http://localhost:3000/api/books/${encodeURIComponent(CurrentBookInfo.id)}/drawings`,
+        `/api/books/${encodeURIComponent(CurrentBookInfo.id)}/drawings`,
         {
           method: "POST",
           headers,
@@ -2276,12 +2268,12 @@
   }
 
   // --------------------------------------------------------------------------
-  // 🌟 [핵심 보안 & 초경량 로더 파이프라인]
+  // Client-side EPUB loader and local cache pipeline
   // --------------------------------------------------------------------------
 
-  /** 도서 고유 복호화 시크릿 키 유도 (클라이언트 세션 한정) */
-  function getBookSecretKey(bookId: string): string {
-    return `OOB_KEY_${bookId}_2026_EPHEMERAL`;
+  /** IndexedDB 캐시 난독화 키 (복사 방지 DRM이 아님) */
+  function getBookCacheObfuscationKey(bookId: string): string {
+    return `ebook-cache-obfuscation:${bookId}`;
   }
 
   /**
@@ -2357,14 +2349,14 @@
   /**
    * IndexedDB에는 암호화 버퍼만 저장하고, 메모리에서 복호화 후 128px 썸네일을 즉시 추출
    */
-  async function LoadEpubSecurely(
+  async function loadEpubWithCache(
     info: BookInfo,
     options?: { reuseExistingPages?: boolean; forceReloadCache?: boolean },
   ) {
     const actId = "loadEpub";
-    toastManager.upsertToast({ id: actId, message: "전자책 보안 검증 중..." });
+    toastManager.upsertToast({ id: actId, message: "전자책을 불러오는 중..." });
 
-    const secretKey = getBookSecretKey(info.id);
+    const secretKey = getBookCacheObfuscationKey(info.id);
 
     try {
       // 🌟 맛보기 모드와 정식 구매본의 캐시 키 분리 (맛보기 파일이 정식본 캐시를 덮어쓰지 않도록 방어)
@@ -2382,20 +2374,15 @@
         });
 
         let downloadUrl: string;
-        const headers: Record<string, string> = {};
-
         if (isPreviewMode.value) {
           // 🌟 맛보기 전용 스트림 중계 API 호출 (실제 파일 경로 완전 은닉)
-          downloadUrl = `http://localhost:3000/api/books/${info.id}/preview`;
+          downloadUrl = `/api/books/${info.id}/preview`;
         } else {
           // 🌟 정식 도서: 서버 소장 권한 검증 미들웨어를 거쳐 스트림 중계 다운로드
-          downloadUrl = `http://localhost:3000/api/books/${info.id}/download`;
-          if (authToken.value) {
-            headers["Authorization"] = `Bearer ${authToken.value}`;
-          }
+          downloadUrl = `/api/books/${info.id}/download`;
         }
 
-        const res = await fetch(downloadUrl, { headers });
+        const res = await fetch(downloadUrl);
         if (!res.ok) {
           if (res.status === 403) {
             throw new Error("소장 권한이 없거나 구매가 필요한 도서입니다.");
@@ -2411,7 +2398,7 @@
       // 2. RAM 메모리 상에서만 즉석 복호화
       toastManager.upsertToast({
         id: actId,
-        message: "메모리 보안 해제 및 썸네일 준비 중...",
+        message: "전자책 페이지를 준비 중...",
       });
       const decrypted = await decryptBuffer(encrypted, secretKey);
       inMemoryZip = await JSZip.loadAsync(decrypted);
@@ -2493,7 +2480,7 @@
       }
       isEPubLoaded = true;
     } catch (err) {
-      console.error("보안 도서 로딩 실패:", err);
+      console.error("전자책 로딩 실패:", err);
       toastManager.upsertToast({
         id: actId,
         message: "도서 열람 준비 중 오류 발생",
@@ -2624,7 +2611,7 @@
 
   let isEPubLoaded = $state(false);
   function LoadEpubFromURL(info: BookInfo) {
-    LoadEpubSecurely(info);
+    loadEpubWithCache(info);
   }
 
   // --------------------------------------------------------------------------

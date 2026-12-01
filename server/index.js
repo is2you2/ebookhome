@@ -1,7 +1,6 @@
 // server/index.js
 require('dotenv').config();
 const express = require('express');
-const cors = require('cors');
 const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
@@ -15,17 +14,36 @@ const {
     generateToken,
     verifyToken,
     authenticateToken,
-    optionalAuthenticateToken
+    optionalAuthenticateToken,
+    getRequestToken
 } = require('./auth');
 
 const app = express();
+const USER_COOKIE = 'ebook_session';
+const ADMIN_COOKIE = 'ebook_admin';
 const PORT = process.env.PORT || 3000;
 const PORTONE_API_SECRET = process.env.PORTONE_API_SECRET;
+const PORTONE_STORE_ID = process.env.PORTONE_STORE_ID || '';
 const isProduction = process.env.NODE_ENV === 'production';
-if (isProduction && (!PORTONE_API_SECRET || PORTONE_API_SECRET === 'your_portone_v2_api_secret_here')) {
-    throw new Error('PORTONE_API_SECRET is required in production; refusing to start with mock payment verification.');
+const PUBLIC_ORIGIN = process.env.PUBLIC_ORIGIN || '';
+let validPublicOrigin = false;
+try {
+    const parsedPublicOrigin = new URL(PUBLIC_ORIGIN);
+    validPublicOrigin = parsedPublicOrigin.protocol === 'https:' && parsedPublicOrigin.origin === PUBLIC_ORIGIN;
+} catch {}
+if (isProduction && (!PORTONE_API_SECRET || PORTONE_API_SECRET === 'your_portone_v2_api_secret_here' || !PORTONE_STORE_ID)) {
+    throw new Error('PORTONE_API_SECRET and PORTONE_STORE_ID are required in production.');
+}
+if (isProduction && (!validPublicOrigin || !process.env.TRUST_PROXY_HOPS)) {
+    throw new Error('Production requires an HTTPS PUBLIC_ORIGIN and TRUST_PROXY_HOPS for the TLS reverse proxy.');
 }
 const allowedOrigins = (process.env.CORS_ORIGINS || '').split(',').map(v => v.trim()).filter(Boolean);
+const trustedProxyHops = Number(process.env.TRUST_PROXY_HOPS || 0);
+if (!Number.isInteger(trustedProxyHops) || trustedProxyHops < 0 || trustedProxyHops > 5) {
+    throw new Error('TRUST_PROXY_HOPS must be an integer between 0 and 5.');
+}
+if (isProduction && trustedProxyHops < 1) throw new Error('Production must trust at least one configured TLS reverse proxy hop.');
+if (trustedProxyHops > 0) app.set('trust proxy', trustedProxyHops);
 
 app.disable('x-powered-by');
 app.use((req, res, next) => {
@@ -33,99 +51,126 @@ app.use((req, res, next) => {
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (req.path.startsWith('/api/')) res.setHeader('Cache-Control', 'no-store');
     if (isProduction) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     next();
 });
 app.use(express.json({ limit: '256kb' }));
-app.use(cors({ origin(origin, callback) {
-    if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
-    return callback(new Error('Origin is not allowed by CORS'));
-} }));
+app.use((req, res, next) => {
+    const origin = req.get('origin');
+    if (!origin) return next();
+    let sameHost = false;
+    try { sameHost = new URL(origin).host === req.get('host'); } catch {}
+    if (allowedOrigins.includes(origin)) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    } else if (!sameHost) {
+        return res.status(403).json({ error: '요청 출처가 허용되지 않았습니다.' });
+    }
+    if (req.method === 'OPTIONS') return res.sendStatus(204);
+    next();
+});
+
+function isTrustedOrigin(req) {
+    const origin = req.get('origin');
+    if (!origin) return false;
+    if (origin === PUBLIC_ORIGIN || allowedOrigins.includes(origin)) return true;
+    if (isProduction) return false;
+    try { return new URL(origin).host === req.get('host'); } catch { return false; }
+}
+
+function setSessionCookie(res, name, token, maxAgeSeconds) {
+    const flags = [`${name}=${encodeURIComponent(token)}`, 'Path=/', 'HttpOnly', 'SameSite=Strict', `Max-Age=${maxAgeSeconds}`];
+    if (isProduction) flags.push('Secure');
+    res.setHeader('Set-Cookie', flags.join('; '));
+}
+
+function clearSessionCookie(res, name) {
+    const flags = [`${name}=`, 'Path=/', 'HttpOnly', 'SameSite=Strict', 'Max-Age=0'];
+    if (isProduction) flags.push('Secure');
+    res.setHeader('Set-Cookie', flags.join('; '));
+}
+
+// Cookie 인증을 사용하는 브라우저 요청은 CSRF 방어를 위해 Origin을 확인한다.
+app.use((req, res, next) => {
+    const isMutation = !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
+    const hasSessionCookie = /(?:^|;\s*)(?:ebook_session|ebook_admin)=/.test(req.headers.cookie || '');
+    if (isMutation && hasSessionCookie && !isTrustedOrigin(req)) {
+        return res.status(403).json({ error: '요청 출처를 확인할 수 없습니다.' });
+    }
+    next();
+});
 
 // -------------------------------------------------------------
 // [미들웨어] 프로세스 내 요청 빈도 제한
 // -------------------------------------------------------------
-const rateLimitMap = new Map();
 function rateLimitTracker(req, res, next) {
-    // CORS Preflight(OPTIONS), 정적 미디어(/assets), 방문 통계(/api/analytics) 요청은 빈도 제한 집계에서 제외
-    if (
-        req.method === 'OPTIONS' ||
-        req.path.startsWith('/assets')
-    ) {
+    if (req.method === 'OPTIONS') {
         return next();
     }
 
     const ip = req.ip || req.socket.remoteAddress || 'unknown';
     const authRoute = ['/api/login', '/api/signup', '/api/admin/login', '/api/auth/social'].includes(req.path);
+    const uploadRoute = req.path === '/api/admin/books' && req.method === 'POST';
     const now = Date.now();
     const windowMs = 60 * 1000;             // 1분
     const blockDurationMs = 10 * 60 * 1000; // 10분 차단
-
-    if (authRoute) {
-        const rateKey = crypto.createHash('sha256').update(`${ip}:${req.path}`).digest('hex');
-        try {
-            const record = db.prepare('SELECT count, window_start, blocked_until FROM auth_rate_limits WHERE rate_key = ?').get(rateKey);
-            if (record?.blocked_until > now) {
-                return res.status(429).json({ error: '로그인 요청이 잠시 제한되었습니다. 잠시 후 다시 시도해 주세요.' });
-            }
-            if (!record || now - record.window_start > windowMs) {
-                db.prepare(`INSERT INTO auth_rate_limits (rate_key, count, window_start, blocked_until) VALUES (?, 1, ?, 0)
-                    ON CONFLICT(rate_key) DO UPDATE SET count=1, window_start=excluded.window_start, blocked_until=0`).run(rateKey, now);
-                return next();
-            }
-            const count = record.count + 1;
-            const blockedUntil = count > 15 ? now + blockDurationMs : 0;
-            db.prepare('UPDATE auth_rate_limits SET count = ?, blocked_until = ? WHERE rate_key = ?').run(count, blockedUntil, rateKey);
-            if (blockedUntil) return res.status(429).json({ error: '로그인 요청이 잠시 제한되었습니다. 잠시 후 다시 시도해 주세요.' });
-            return next();
-        } catch (err) {
-            console.error('Authentication rate limit storage error:', err.message);
-            return res.status(503).json({ error: '인증 요청을 처리할 수 없습니다.' });
+    const assetRoute = req.path.startsWith('/assets');
+    const routeKey = authRoute ? req.path : uploadRoute ? 'admin-upload' : assetRoute ? 'assets' : 'general';
+    const rateKey = crypto.createHash('sha256').update(`${ip}:${routeKey}`).digest('hex');
+    const limit = authRoute ? 15 : uploadRoute ? 5 : assetRoute ? 1200 : 300;
+    try {
+        const record = db.prepare('SELECT count, window_start, blocked_until FROM auth_rate_limits WHERE rate_key = ?').get(rateKey);
+        if (record?.blocked_until > now) return res.status(429).json({ error: '요청 한도를 초과했습니다. 잠시 후 다시 시도해 주세요.' });
+        if (!record && db.prepare('SELECT COUNT(*) AS count FROM auth_rate_limits').get().count >= 50000) {
+            return res.status(429).json({ error: '요청 제한 용량이 가득 찼습니다. 잠시 후 다시 시도해 주세요.' });
         }
+        const count = !record || now - record.window_start > windowMs ? 1 : record.count + 1;
+        const windowStart = count === 1 ? now : record.window_start;
+        const blockedUntil = count > limit ? now + blockDurationMs : 0;
+        db.prepare(`INSERT INTO auth_rate_limits (rate_key, count, window_start, blocked_until) VALUES (?, ?, ?, ?)
+            ON CONFLICT(rate_key) DO UPDATE SET count=excluded.count, window_start=excluded.window_start, blocked_until=excluded.blocked_until`)
+            .run(rateKey, count, windowStart, blockedUntil);
+        if (blockedUntil) return res.status(429).json({ error: '단시간 내 과도한 요청이 감지되어 잠시 요청이 제한되었습니다.' });
+        next();
+    } catch (err) {
+        console.error('Rate limit storage error:', err.message);
+        return res.status(503).json({ error: '요청 제한 상태를 확인할 수 없습니다.' });
     }
-
-    const key = `${ip}:general`;
-
-    let record = rateLimitMap.get(key);
-    if (!record) {
-        record = { count: 1, windowStart: now, blockedUntil: 0 };
-        rateLimitMap.set(key, record);
-        return next();
-    }
-
-    if (record.blockedUntil > now) {
-        const remainingSec = Math.ceil((record.blockedUntil - now) / 1000);
-        return res.status(429).json({
-            error: `요청 한도를 초과했습니다. ${remainingSec}초 후 다시 시도해 주세요.`
-        });
-    }
-
-    if (now - record.windowStart > windowMs) {
-        record.count = 1;
-        record.windowStart = now;
-        record.blockedUntil = 0;
-    } else {
-        record.count += 1;
-        if (record.count > (authRoute ? 15 : 300)) {
-            record.blockedUntil = now + blockDurationMs;
-            return res.status(429).json({
-                error: '단시간 내 과도한 요청이 감지되어 잠시 요청이 제한되었습니다.'
-            });
-        }
-    }
-    next();
 }
 app.use(rateLimitTracker);
 
-// 주기적으로 만료된 IP 레이트 리미트 기록 정리 (메모리 누수 방지)
+function accountLoginKey(route, identifier) {
+    return crypto.createHash('sha256').update(`account:${route}:${String(identifier).trim().toLowerCase()}`).digest('hex');
+}
+
+function isAccountLoginBlocked(key, now = Date.now()) {
+    const attempt = db.prepare('SELECT blocked_until FROM auth_rate_limits WHERE rate_key = ?').get(key);
+    return !!attempt && attempt.blocked_until > now;
+}
+
+function recordFailedAccountLogin(key, now = Date.now()) {
+    const windowMs = 15 * 60 * 1000;
+    const record = db.prepare('SELECT count, window_start FROM auth_rate_limits WHERE rate_key = ?').get(key);
+    if (!record && db.prepare('SELECT COUNT(*) AS count FROM auth_rate_limits').get().count >= 50000) return;
+    const count = !record || now - record.window_start > windowMs ? 1 : record.count + 1;
+    const windowStart = count === 1 ? now : record.window_start;
+    db.prepare(`INSERT INTO auth_rate_limits (rate_key, count, window_start, blocked_until) VALUES (?, ?, ?, ?)
+        ON CONFLICT(rate_key) DO UPDATE SET count=excluded.count, window_start=excluded.window_start, blocked_until=excluded.blocked_until`)
+        .run(key, count, windowStart, count >= 10 ? now + windowMs : 0);
+}
+
+function clearAccountLoginFailures(key) {
+    db.prepare('DELETE FROM auth_rate_limits WHERE rate_key = ?').run(key);
+}
+
+// 주기적으로 만료된 요청 제한 기록 정리
 setInterval(() => {
     const now = Date.now();
-    for (const [ip, rec] of rateLimitMap.entries()) {
-        if (rec.blockedUntil < now && now - rec.windowStart > 60 * 1000) {
-            rateLimitMap.delete(ip);
-        }
-    }
-    try { db.prepare('DELETE FROM auth_rate_limits WHERE blocked_until < ? AND window_start < ?').run(now, now - 60 * 60 * 1000); } catch (err) {
+    try { db.prepare('DELETE FROM auth_rate_limits WHERE blocked_until < ? AND window_start < ?').run(now, now - 10 * 60 * 1000); } catch (err) {
         console.error('Rate limit cleanup failed:', err.message);
     }
 }, 5 * 60 * 1000);
@@ -158,6 +203,9 @@ function securePrivateTree(dirPath) {
 securePrivateTree(PUBLIC_ROOT);
 
 app.use('/assets', (req, res, next) => {
+    if (/\/drawings(?:\/|$)/i.test(req.path)) {
+        return res.status(404).end();
+    }
     // EPUB 파일은 원본과 미리보기를 모두 전용 API로만 전달한다.
     if (req.path.toLowerCase().endsWith('.epub')) {
         return res.status(403).json({ error: '도서는 전용 스트리밍 API를 이용해 주세요.' });
@@ -174,8 +222,7 @@ app.use('/assets', (req, res, next) => {
 // 관리자 인가 미들웨어
 // -------------------------------------------------------------
 function authenticateAdmin(req, res, next) {
-    const authHeader = req.headers['authorization'];
-    const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
+    const token = getRequestToken(req, ADMIN_COOKIE);
     if (!token) return res.status(401).json({ error: '관리자 권한이 필요합니다.' });
 
     const decoded = verifyToken(token);
@@ -215,15 +262,9 @@ const storage = multer.diskStorage({
     }
 });
 
-// 1x1 크기의 백색 JPEG 바이너리 (5페이지 이후 치환용 더미)
-const BLANK_DUMMY_IMAGE = Buffer.from(
-    '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=',
-    'base64'
-);
-
 const uploadBookFiles = multer({
     storage,
-    limits: { fileSize: 100 * 1024 * 1024, files: 3, fields: 20 },
+    limits: { fileSize: 50 * 1024 * 1024, files: 3, fields: 20 },
     fileFilter(req, file, cb) {
         const allowed = file.fieldname === 'epub_file' ? /\.epub$/i.test(file.originalname)
             : file.fieldname === 'video_thumbnail' ? /\.(mp4|webm)$/i.test(file.originalname)
@@ -235,6 +276,21 @@ const uploadBookFiles = multer({
     { name: 'video_thumbnail', maxCount: 1 },
     { name: 'desc_file', maxCount: 1 }
 ]);
+
+let activeBookUploads = 0;
+function limitConcurrentBookUploads(req, res, next) {
+    if (activeBookUploads >= 2) return res.status(503).json({ error: '도서 업로드가 집중되어 있습니다. 잠시 후 다시 시도해 주세요.' });
+    activeBookUploads += 1;
+    let released = false;
+    const release = () => {
+        if (released) return;
+        released = true;
+        activeBookUploads = Math.max(0, activeBookUploads - 1);
+    };
+    res.once('finish', release);
+    res.once('close', release);
+    next();
+}
 
 // -------------------------------------------------------------
 // [사용자 인증 API] (회원가입, 로그인, 소셜인증, 세션검증)
@@ -264,11 +320,10 @@ app.post('/api/signup', async (req, res) => {
 
         const userId = Number(result.lastInsertRowid);
         const token = generateToken({ id: userId, email: normalizedEmail, authVersion: 0 });
-
+        setSessionCookie(res, USER_COOKIE, token, 7 * 24 * 60 * 60);
         res.status(201).json({
             success: true,
             message: '회원가입이 완료되었습니다.',
-            token,
             user: { id: userId, email: normalizedEmail, name: typeof name === 'string' ? name.slice(0, 100) : normalizedEmail.split('@')[0] }
         });
     } catch (err) {
@@ -285,21 +340,27 @@ app.post('/api/login', async (req, res) => {
     }
 
     try {
-        const user = db.prepare('SELECT * FROM users WHERE email = ? AND is_active = 1').get(email.trim().toLowerCase());
+        const normalizedEmail = email.trim().toLowerCase();
+        const loginKey = accountLoginKey('user', normalizedEmail);
+        if (isAccountLoginBlocked(loginKey)) return res.status(429).json({ error: '로그인 시도가 잠시 제한되었습니다. 잠시 후 다시 시도해 주세요.' });
+        const user = db.prepare('SELECT * FROM users WHERE email = ? AND is_active = 1').get(normalizedEmail);
         if (!user || !user.password_hash || !user.salt) {
+            recordFailedAccountLogin(loginKey);
             return res.status(401).json({ error: '이메일 또는 비밀번호가 일치하지 않습니다.' });
         }
 
         const isValid = await verifyPassword(password, user.salt, user.password_hash);
         if (!isValid) {
+            recordFailedAccountLogin(loginKey);
             return res.status(401).json({ error: '이메일 또는 비밀번호가 일치하지 않습니다.' });
         }
 
         if (!user.is_active) return res.status(403).json({ error: '비활성화된 계정입니다.' });
+        clearAccountLoginFailures(loginKey);
         const token = generateToken({ id: user.id, email: user.email, authVersion: user.auth_version });
+        setSessionCookie(res, USER_COOKIE, token, 7 * 24 * 60 * 60);
         res.json({
             success: true,
-            token,
             user: { id: user.id, email: user.email, name: user.name }
         });
     } catch (err) {
@@ -336,15 +397,20 @@ app.post('/api/auth/social', async (req, res) => {
 
         if (!user.is_active) return res.status(403).json({ error: '비활성화된 계정입니다.' });
         const token = generateToken({ id: user.id, email: user.email, authVersion: user.auth_version });
+        setSessionCookie(res, USER_COOKIE, token, 7 * 24 * 60 * 60);
         res.json({
             success: true,
-            token,
             user: { id: user.id, email: user.email, name: user.name }
         });
     } catch (err) {
         console.error('소셜 로그인 에러:', err);
         res.status(500).json({ error: '소셜 인증 처리 실패' });
     }
+});
+
+app.post('/api/logout', (req, res) => {
+    clearSessionCookie(res, USER_COOKIE);
+    res.json({ success: true });
 });
 
 // 4. 내 정보 조회 (세션 확인)
@@ -363,30 +429,18 @@ app.get('/api/users/me', authenticateToken, (req, res) => {
 // 원본 도서 요청 시 구매 여부를 검증하여 미구매자의 원본 접근을 즉시 차단
 // -------------------------------------------------------------
 function requireBookOwnership(req, res, next) {
-    const authHeader = req.headers['authorization'];
-    const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
-    if (!token) {
-        return res.status(401).json({ error: '로그인이 필요한 요청입니다.' });
-    }
-
-    const decoded = verifyToken(token);
-    if (!decoded || !decoded.id) {
-        return res.status(403).json({ error: '유효하지 않거나 만료된 세션입니다.' });
-    }
-    req.user = decoded;
-
-    const bookId = req.params.id;
-    try {
-        const owned = db.prepare('SELECT id FROM user_books WHERE user_id = ? AND book_id = ?').get(req.user.id, bookId);
-        if (!owned) {
-            return res.status(403).json({
-                error: '해당 도서를 소장하고 있지 않아 원본 도서를 다운로드할 수 없습니다.'
-            });
+    authenticateToken(req, res, () => {
+        try {
+            if (db.prepare('SELECT 1 FROM refund_locks WHERE user_id = ? AND book_id = ?').get(req.user.id, req.params.id)) {
+                return res.status(409).json({ error: '환불 처리 중에는 도서를 열 수 없습니다.' });
+            }
+            const owned = db.prepare('SELECT id FROM user_books WHERE user_id = ? AND book_id = ?').get(req.user.id, req.params.id);
+            if (!owned) return res.status(403).json({ error: '해당 도서를 소장하고 있지 않아 원본 도서를 다운로드할 수 없습니다.' });
+            next();
+        } catch {
+            res.status(500).json({ error: '소장 권한 검증 중 데이터베이스 오류가 발생했습니다.' });
         }
-        next();
-    } catch (err) {
-        res.status(500).json({ error: '소장 권한 검증 중 데이터베이스 오류가 발생했습니다.' });
-    }
+    });
 }
 
 function resolveBookFile(relativePath) {
@@ -518,37 +572,10 @@ app.get('/api/books/:id/download', requireBookOwnership, (req, res) => {
     }
 });
 
-// 5. 맛보기(미리보기 5페이지) 전용 스트림 중계 API (비회원/비구매자 누구나 접근 가능)
+// Public preview delivery stays disabled until content-aware truncation is implemented.
 app.get('/api/books/:id/preview', (req, res) => {
-    const bookId = req.params.id;
-    try {
-        const book = db.prepare('SELECT id, title, preview_epub_url FROM books WHERE id = ? AND is_active = 1').get(bookId);
-        if (!book) return res.status(404).json({ error: '도서를 찾을 수 없습니다.' });
-
-        // A missing preview must never fall back to the protected original EPUB.
-        if (!book.preview_epub_url) return res.status(404).json({ error: '맛보기 파일이 설정되지 않았습니다.' });
-        const targetRel = book.preview_epub_url;
-        const fullPath = resolveBookFile(targetRel);
-
-        if (!fullPath || !fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
-            return res.status(404).json({ error: '맛보기 도서 파일이 존재하지 않습니다.' });
-        }
-
-        const stat = fs.statSync(fullPath);
-        res.writeHead(200, {
-            'Content-Type': 'application/epub+zip',
-            'Content-Length': stat.size,
-            'Content-Disposition': `inline; filename="preview_${bookId}.epub"`,
-            'Cache-Control': 'public, max-age=86400',
-            'X-Stream-Source': 'preview-relay'
-        });
-
-        const readStream = fs.createReadStream(fullPath);
-        readStream.pipe(res);
-    } catch (err) {
-        console.error('맛보기 스트리밍 실패:', err);
-        res.status(500).json({ error: '맛보기 스트리밍 전송 실패' });
-    }
+    // Image replacement alone cannot guarantee that reflowable EPUB text is truncated.
+    return res.status(404).json({ error: '안전한 페이지 단위 미리보기를 준비 중입니다.' });
 });
 
 // 6. 하위 호환용 스트리밍 라우트 (/api/books/:id/epub)
@@ -570,20 +597,20 @@ app.get('/api/books/:id/epub', optionalAuthenticateToken, (req, res) => {
 });
 
 // 7. 도서 페이지별 따라그리기(커브 스트로크) JSON 조회 및 저장 API
-function getDrawingFilePath(bookId, user) {
-    const safeBookId = String(bookId).replace(/[^a-zA-Z0-9_-]/g, '');
-    const safeUserKey = user && user.id ? `user_${String(user.id).replace(/[^a-zA-Z0-9_-]/g, '')}` : 'guest';
-    const dirPath = path.join(UPLOAD_ROOT, safeBookId, 'drawings');
-    if (!fs.existsSync(dirPath)) {
-        fs.mkdirSync(dirPath, { recursive: true });
-    }
-    return path.join(dirPath, `${safeUserKey}.json`);
+function getDrawingFilePath(bookId, userId, create = false) {
+    if (typeof bookId !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(bookId)) throw new Error('Invalid book id');
+    const exists = db.prepare('SELECT 1 FROM books WHERE id = ?').get(bookId);
+    if (!exists) return null;
+    const dirPath = path.join(UPLOAD_ROOT, bookId, 'drawings');
+    if (create) ensurePrivateDirectory(dirPath);
+    return path.join(dirPath, `user_${Number(userId)}.json`);
 }
 
-app.get('/api/books/:id/drawings', optionalAuthenticateToken, (req, res) => {
+app.get('/api/books/:id/drawings', authenticateToken, (req, res) => {
     const bookId = req.params.id;
     try {
-        const filePath = getDrawingFilePath(bookId, req.user);
+        const filePath = getDrawingFilePath(bookId, req.user.id);
+        if (!filePath) return res.status(404).json({ error: '도서를 찾을 수 없습니다.' });
         if (!fs.existsSync(filePath)) {
             return res.json({ bookId, pages: {} });
         }
@@ -600,12 +627,13 @@ app.get('/api/books/:id/drawings', optionalAuthenticateToken, (req, res) => {
     }
 });
 
-app.post('/api/books/:id/drawings', optionalAuthenticateToken, (req, res) => {
+app.post('/api/books/:id/drawings', authenticateToken, (req, res) => {
     const bookId = req.params.id;
     const { pageIndex, strokes, pages } = req.body || {};
 
     try {
-        const filePath = getDrawingFilePath(bookId, req.user);
+        const filePath = getDrawingFilePath(bookId, req.user.id, true);
+        if (!filePath) return res.status(404).json({ error: '도서를 찾을 수 없습니다.' });
         let existing = { bookId, pages: {}, updatedAt: null };
         if (fs.existsSync(filePath)) {
             try {
@@ -618,20 +646,25 @@ app.post('/api/books/:id/drawings', optionalAuthenticateToken, (req, res) => {
             }
         }
 
-        if (pages && typeof pages === 'object') {
+        if (pages && typeof pages === 'object' && !Array.isArray(pages) && Object.keys(pages).length <= 500) {
             for (const [k, v] of Object.entries(pages)) {
-                if (Array.isArray(v)) {
+                if (/^\d{1,4}$/.test(k) && Array.isArray(v) && v.length <= 2000) {
                     existing.pages[String(k)] = v;
                 }
             }
-        } else if (pageIndex !== undefined && Array.isArray(strokes)) {
+        } else if (Number.isInteger(pageIndex) && pageIndex >= 0 && pageIndex < 5000 && Array.isArray(strokes) && strokes.length <= 2000) {
             existing.pages[String(pageIndex)] = strokes;
         } else {
             return res.status(400).json({ error: '유효한 그리기 데이터(pageIndex/strokes 또는 pages)가 필요합니다.' });
         }
 
         existing.updatedAt = new Date().toISOString();
-        fs.writeFileSync(filePath, JSON.stringify(existing), 'utf-8');
+        const serialized = JSON.stringify(existing);
+        if (Buffer.byteLength(serialized) > 256 * 1024) return res.status(413).json({ error: '그리기 데이터가 너무 큽니다.' });
+        const tempPath = `${filePath}.${crypto.randomUUID()}.tmp`;
+        fs.writeFileSync(tempPath, serialized, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
+        if (process.platform !== 'win32') fs.chmodSync(tempPath, 0o600);
+        fs.renameSync(tempPath, filePath);
 
         res.json({
             message: '그리기 데이터가 저장되었습니다.',
@@ -691,6 +724,13 @@ app.post('/api/payments/complete', authenticateToken, async (req, res) => {
             // 1. 결제 상태 검증 (PAID 여부)
             if (verifiedPayment.id !== paymentId || verifiedPayment.status !== 'PAID') {
                 return res.status(400).json({ error: `결제가 완료되지 않았습니다. 상태: ${verifiedPayment.status}` });
+            }
+
+            if (verifiedPayment.currency !== 'KRW') {
+                return res.status(400).json({ error: 'KRW 결제만 처리할 수 있습니다.' });
+            }
+            if (!PORTONE_STORE_ID || verifiedPayment.storeId !== PORTONE_STORE_ID) {
+                return res.status(400).json({ error: '결제 상점이 일치하지 않습니다.' });
             }
 
             // 2. 결제 금액 무결성 검증 (위변조 방어)
@@ -780,6 +820,16 @@ async function cancelPortOnePaymentIfNeeded(paymentId, amount, reason) {
             const errText = await cancelRes.text();
             throw new Error(`포트원 결제 취소 API 실패: ${errText}`);
         }
+        const verifyRes = await fetch(`https://api.portone.io/payments/${encodeURIComponent(paymentId)}`, {
+            method: 'GET',
+            signal: AbortSignal.timeout(8000),
+            headers: { 'Authorization': `PortOne ${PORTONE_API_SECRET}` }
+        });
+        if (!verifyRes.ok) throw new Error('포트원 환불 상태를 다시 확인하지 못했습니다.');
+        const cancelled = await verifyRes.json();
+        if (cancelled.id !== paymentId || cancelled.storeId !== PORTONE_STORE_ID || cancelled.status !== 'CANCELLED') {
+            throw new Error(`포트원 환불이 확인되지 않았습니다: ${cancelled.status}`);
+        }
     }
 }
 
@@ -802,19 +852,28 @@ app.post('/api/payments/refund', authenticateToken, async (req, res) => {
             return res.status(404).json({ error: '소장 중인 도서 내역을 찾을 수 없습니다.' });
         }
 
-        // 1. user_book_reads 테이블에서 해당 사용자의 열람 이력 검사
-        const readRecord = db.prepare(`
-            SELECT id, first_read_at, last_read_at, read_count
-            FROM user_book_reads
-            WHERE user_id = ? AND book_id = ?
-        `).get(req.user.id, bookId);
-
-        if (readRecord) {
-            return res.status(400).json({
-                error: '이미 열람한 도서는 직접 환불할 수 없습니다. 기타 사유로 환불을 원하시는 경우 출판사(고객센터)로 전화 문의해 주세요.',
-                isRead: true,
-                firstReadAt: readRecord.first_read_at
-            });
+        // 열람 확인과 환불 잠금 등록을 한 DB 트랜잭션에서 수행한다.
+        db.exec('BEGIN IMMEDIATE');
+        try {
+            const readRecord = db.prepare(`SELECT id, first_read_at FROM user_book_reads WHERE user_id = ? AND book_id = ?`)
+                .get(req.user.id, bookId);
+            if (readRecord) {
+                db.exec('ROLLBACK');
+                return res.status(400).json({
+                    error: '이미 열람한 도서는 직접 환불할 수 없습니다. 기타 사유로 환불을 원하시는 경우 출판사(고객센터)로 전화 문의해 주세요.',
+                    isRead: true,
+                    firstReadAt: readRecord.first_read_at
+                });
+            }
+            const locked = db.prepare('INSERT OR IGNORE INTO refund_locks (user_id, book_id) VALUES (?, ?)').run(req.user.id, bookId);
+            if (locked.changes === 0) {
+                db.exec('ROLLBACK');
+                return res.status(409).json({ error: '이미 환불 처리가 진행 중입니다.' });
+            }
+            db.exec('COMMIT');
+        } catch (lockError) {
+            try { db.exec('ROLLBACK'); } catch {}
+            throw lockError;
         }
 
         // 2. 미열람 상태 확인 완료 -> 결제 내역 조회 및 즉시 환불 처리
@@ -822,14 +881,23 @@ app.post('/api/payments/refund', authenticateToken, async (req, res) => {
             ? db.prepare('SELECT * FROM payments WHERE payment_id = ?').get(userBook.payment_id)
             : db.prepare("SELECT * FROM payments WHERE user_id = ? AND book_id = ? AND status = 'PAID' ORDER BY created_at DESC LIMIT 1").get(req.user.id, bookId);
 
-        if (payment && payment.status === 'PAID') {
-            await cancelPortOnePaymentIfNeeded(payment.payment_id, payment.amount, '구매자 미열람 직접 환불');
-            db.prepare("UPDATE payments SET status = 'CANCELLED' WHERE id = ?").run(payment.id);
+        try {
+            if (payment && payment.status === 'PAID') {
+                await cancelPortOnePaymentIfNeeded(payment.payment_id, payment.amount, '구매자 미열람 직접 환불');
+            }
+            db.exec('BEGIN IMMEDIATE');
+            if (payment && payment.status === 'PAID') {
+                db.prepare("UPDATE payments SET status = 'CANCELLED' WHERE id = ? AND status = 'PAID'").run(payment.id);
+            }
+            db.prepare('DELETE FROM user_books WHERE user_id = ? AND book_id = ?').run(req.user.id, bookId);
+            db.prepare('DELETE FROM user_book_reads WHERE user_id = ? AND book_id = ?').run(req.user.id, bookId);
+            db.prepare('DELETE FROM refund_locks WHERE user_id = ? AND book_id = ?').run(req.user.id, bookId);
+            db.exec('COMMIT');
+        } catch (refundError) {
+            try { db.exec('ROLLBACK'); } catch {}
+            // 외부 취소 요청 결과가 불명확할 수 있어 권한을 잠근 상태로 남겨 수동 대사를 유도한다.
+            throw refundError;
         }
-
-        // 3. 소장 도서 및 열람 이력 테이블에서 제거
-        db.prepare('DELETE FROM user_books WHERE user_id = ? AND book_id = ?').run(req.user.id, bookId);
-        db.prepare('DELETE FROM user_book_reads WHERE user_id = ? AND book_id = ?').run(req.user.id, bookId);
 
         res.json({
             success: true,
@@ -877,17 +945,101 @@ app.post('/api/admin/login', async (req, res) => {
     if (typeof loginId !== 'string' || typeof password !== 'string' || loginId.length > 100 || password.length > 256 || !loginId || !password) return res.status(400).json({ error: '아이디와 비밀번호를 입력해 주세요.' });
 
     try {
+        const normalizedLoginId = loginId.trim().toLowerCase();
+        const loginKey = accountLoginKey('admin', normalizedLoginId);
+        if (isAccountLoginBlocked(loginKey)) return res.status(429).json({ error: '관리자 로그인 시도가 잠시 제한되었습니다.' });
         const admin = db.prepare('SELECT * FROM admins WHERE login_id = ?').get(loginId);
-        if (!admin) return res.status(401).json({ error: '관리자 계정 정보가 일치하지 않습니다.' });
+        if (!admin) {
+            recordFailedAccountLogin(loginKey);
+            return res.status(401).json({ error: '관리자 계정 정보가 일치하지 않습니다.' });
+        }
 
         const isValid = await verifyPassword(password, admin.salt, admin.password_hash);
-        if (!isValid) return res.status(401).json({ error: '관리자 계정 정보가 일치하지 않습니다.' });
+        if (!isValid) {
+            recordFailedAccountLogin(loginKey);
+            return res.status(401).json({ error: '관리자 계정 정보가 일치하지 않습니다.' });
+        }
 
+        clearAccountLoginFailures(loginKey);
         const token = generateToken({ id: admin.id, loginId: admin.login_id, name: admin.name, role: 'admin', authVersion: admin.auth_version }, 8 * 3600);
-        res.json({ success: true, token, admin: { id: admin.id, loginId: admin.login_id, name: admin.name } });
+        setSessionCookie(res, ADMIN_COOKIE, token, 8 * 3600);
+        res.json({ success: true, admin: { id: admin.id, loginId: admin.login_id, name: admin.name } });
     } catch (err) {
         res.status(500).json({ error: '관리자 로그인 처리 중 서버 오류' });
     }
+});
+
+app.get('/api/admin/me', authenticateAdmin, (req, res) => {
+    res.json({ id: req.admin.id, loginId: req.admin.loginId, name: req.admin.name });
+});
+
+app.get('/api/admin/refund-locks', authenticateAdmin, (req, res) => {
+    try {
+        const locks = db.prepare(`
+            SELECT rl.user_id, rl.book_id, rl.started_at, u.email,
+                   b.title, p.payment_id, p.status AS payment_status
+            FROM refund_locks rl
+            LEFT JOIN users u ON u.id = rl.user_id
+            LEFT JOIN books b ON b.id = rl.book_id
+            LEFT JOIN user_books ub ON ub.user_id = rl.user_id AND ub.book_id = rl.book_id
+            LEFT JOIN payments p ON p.payment_id = ub.payment_id
+            ORDER BY rl.started_at ASC
+        `).all();
+        res.json(locks);
+    } catch {
+        res.status(500).json({ error: '환불 대기 상태 조회에 실패했습니다.' });
+    }
+});
+
+app.post('/api/admin/refund-locks/:userId/:bookId/reconcile', authenticateAdmin, async (req, res) => {
+    const { userId, bookId } = req.params;
+    try {
+        const lock = db.prepare('SELECT 1 FROM refund_locks WHERE user_id = ? AND book_id = ?').get(userId, bookId);
+        if (!lock) return res.status(404).json({ error: '환불 대기 상태를 찾을 수 없습니다.' });
+        const payment = db.prepare(`
+            SELECT p.* FROM payments p
+            WHERE p.user_id = ? AND p.book_id = ?
+            ORDER BY p.created_at DESC LIMIT 1
+        `).get(userId, bookId);
+        const entitlement = db.prepare('SELECT payment_id FROM user_books WHERE user_id = ? AND book_id = ?').get(userId, bookId);
+        const localOnlyPaymentId = payment?.payment_id || entitlement?.payment_id || '';
+        if (localOnlyPaymentId.startsWith('free_') || localOnlyPaymentId.startsWith('manual_grant_')) {
+            db.prepare('DELETE FROM refund_locks WHERE user_id = ? AND book_id = ?').run(userId, bookId);
+            return res.json({ success: true, paymentStatus: 'LOCAL_ONLY' });
+        }
+        if (!payment || !PORTONE_API_SECRET) {
+            return res.status(409).json({ error: '결제 상태를 확인할 수 없어 자동 복구할 수 없습니다.' });
+        }
+        const verifyRes = await fetch(`https://api.portone.io/payments/${encodeURIComponent(payment.payment_id)}`, {
+            method: 'GET',
+            signal: AbortSignal.timeout(8000),
+            headers: { 'Authorization': `PortOne ${PORTONE_API_SECRET}` }
+        });
+        if (!verifyRes.ok) return res.status(503).json({ error: '포트원 결제 상태를 확인할 수 없습니다.' });
+        const verified = await verifyRes.json();
+        if (verified.id !== payment.payment_id || verified.storeId !== PORTONE_STORE_ID || !['PAID', 'CANCELLED'].includes(verified.status)) {
+            return res.status(409).json({ error: '결제 상태가 확정되지 않아 환불 잠금을 유지합니다.' });
+        }
+
+        db.exec('BEGIN IMMEDIATE');
+        if (verified.status === 'CANCELLED') {
+            db.prepare("UPDATE payments SET status = 'CANCELLED' WHERE payment_id = ?").run(payment.payment_id);
+            db.prepare('DELETE FROM user_books WHERE user_id = ? AND book_id = ?').run(userId, bookId);
+            db.prepare('DELETE FROM user_book_reads WHERE user_id = ? AND book_id = ?').run(userId, bookId);
+        }
+        db.prepare('DELETE FROM refund_locks WHERE user_id = ? AND book_id = ?').run(userId, bookId);
+        db.exec('COMMIT');
+        res.json({ success: true, paymentStatus: verified.status });
+    } catch (err) {
+        try { db.exec('ROLLBACK'); } catch {}
+        console.error('환불 대기 상태 복구 실패:', err.message);
+        res.status(500).json({ error: '환불 대기 상태 복구에 실패했습니다.' });
+    }
+});
+
+app.post('/api/admin/logout', (req, res) => {
+    clearSessionCookie(res, ADMIN_COOKIE);
+    res.json({ success: true });
 });
 
 app.post('/api/admin/change-password', authenticateAdmin, async (req, res) => {
@@ -912,7 +1064,7 @@ app.post('/api/admin/change-password', authenticateAdmin, async (req, res) => {
 // -------------------------------------------------------------
 // [관리자 API] 2. 도서 관리 (JSZip 자동 가공 파이프라인 단일 버전 유지)
 // -------------------------------------------------------------
-app.post('/api/admin/books', authenticateAdmin, (req, res) => {
+app.post('/api/admin/books', authenticateAdmin, limitConcurrentBookUploads, (req, res) => {
     uploadBookFiles(req, res, async (err) => {
         let permissionFailure = false;
         if (req.files) {
@@ -947,15 +1099,17 @@ app.post('/api/admin/books', authenticateAdmin, (req, res) => {
         const videoRel = files['video_thumbnail'] ? `assets/books/${bookId}/${files['video_thumbnail'][0].filename}` : null;
         const descRel = files['desc_file'] ? `assets/books/${bookId}/${files['desc_file'][0].filename}` : null;
         let epubRel = `assets/books/${bookId}/book.epub`;
-        let previewRel = `assets/books/${bookId}/preview.epub`;
+        let previewRel = null;
 
         try {
-            // 원본 EPUB 업로드 시 표지 추출 및 5페이지 이후 더미 치환 파이프라인
+            // 원본 EPUB 업로드 시 제한된 크기의 표지 이미지 추출
             if (epubFileObj) {
                 const epubBuffer = fs.readFileSync(epubFileObj.path);
-                const zip = await JSZip.loadAsync(epubBuffer, { checkCRC32: true, createFolders: false });
+                if (epubBuffer.length > 50 * 1024 * 1024) throw new Error('업로드 파일 크기 제한을 초과했습니다.');
+                const zip = await JSZip.loadAsync(epubBuffer, { createFolders: false });
+                if (Object.keys(zip.files).length > 5000) throw new Error('EPUB 내부 파일 수 제한을 초과했습니다.');
                 const expandedSize = Object.values(zip.files).reduce((sum, entry) => sum + (entry._data?.uncompressedSize || 0), 0);
-                if (expandedSize > 500 * 1024 * 1024) throw new Error('EPUB 압축 해제 크기 제한을 초과했습니다.');
+                if (expandedSize > 150 * 1024 * 1024) throw new Error('EPUB 압축 해제 크기 제한을 초과했습니다.');
 
                 const imagePaths = Object.keys(zip.files)
                     .filter((p) => !zip.files[p].dir && /\.(jpg|jpeg|png|webp)$/i.test(p))
@@ -964,25 +1118,16 @@ app.post('/api/admin/books', authenticateAdmin, (req, res) => {
                 if (imagePaths.length === 0) {
                     throw new Error('EPUB 내부에 이미지 파일이 존재하지 않습니다.');
                 }
+                if ((zip.file(imagePaths[0])?._data?.uncompressedSize || 0) > 20 * 1024 * 1024) {
+                    throw new Error('표지 이미지 크기 제한을 초과했습니다.');
+                }
 
                 // 1. 표지 자동 생성 (첫 장)
                 const firstImageBuffer = await zip.file(imagePaths[0]).async('nodebuffer');
                 fs.writeFileSync(path.join(bookDir, 'thumbnail.jpg'), firstImageBuffer);
                 fs.chmodSync(path.join(bookDir, 'thumbnail.jpg'), 0o600);
 
-                // 2. 5페이지 맛보기 생성 (5페이지 이후 1x1 백색 더미 치환)
-                const previewZip = await JSZip.loadAsync(epubBuffer, { checkCRC32: true, createFolders: false });
-                for (let i = 5; i < imagePaths.length; i++) {
-                    previewZip.file(imagePaths[i], BLANK_DUMMY_IMAGE);
-                }
-
-                const previewBuffer = await previewZip.generateAsync({
-                    type: 'nodebuffer',
-                    compression: 'DEFLATE',
-                    compressionOptions: { level: 6 }
-                });
-                fs.writeFileSync(path.join(bookDir, 'preview.epub'), previewBuffer);
-                fs.chmodSync(path.join(bookDir, 'preview.epub'), 0o600);
+                // Preview publishing stays disabled until the source can be truncated by actual page content.
             }
 
             db.prepare(`
@@ -1004,7 +1149,7 @@ app.post('/api/admin/books', authenticateAdmin, (req, res) => {
 
             res.json({
                 success: true,
-                message: '도서 등록, 첫 장 표지 추출 및 5페이지 맛보기 파일 생성이 완료되었습니다.',
+                message: '도서 등록 및 첫 장 표지 추출이 완료되었습니다. 안전한 미리보기 생성은 비활성화되어 있습니다.',
                 bookId
             });
         } catch (processErr) {
@@ -1088,8 +1233,11 @@ app.post('/api/admin/books/sync-fs', authenticateAdmin, (req, res) => {
 
 app.delete('/api/admin/books/:id', authenticateAdmin, (req, res) => {
     try {
-        db.prepare('DELETE FROM books WHERE id = ?').run(req.params.id);
-        const bookDir = path.join(UPLOAD_ROOT, req.params.id);
+        const bookId = req.params.id;
+        if (!/^[a-zA-Z0-9_-]{1,80}$/.test(bookId)) return res.status(400).json({ error: '잘못된 도서 식별자입니다.' });
+        const bookDir = path.resolve(UPLOAD_ROOT, bookId);
+        if (!bookDir.startsWith(path.resolve(UPLOAD_ROOT) + path.sep)) return res.status(400).json({ error: '잘못된 도서 경로입니다.' });
+        db.prepare('DELETE FROM books WHERE id = ?').run(bookId);
         if (fs.existsSync(bookDir)) fs.rmSync(bookDir, { recursive: true, force: true });
         res.json({ success: true, message: '도서가 삭제되었습니다.' });
     } catch (err) {
@@ -1195,23 +1343,32 @@ app.post('/api/admin/users/:userId/books/:bookId/refund', authenticateAdmin, asy
             return res.status(404).json({ error: '해당 사용자의 도서 구매/소장 내역을 찾을 수 없습니다.' });
         }
 
+        const lock = db.prepare('INSERT OR IGNORE INTO refund_locks (user_id, book_id) VALUES (?, ?)').run(userId, bookId);
+        if (lock.changes === 0) return res.status(409).json({ error: '이미 환불 처리가 진행 중입니다.' });
+
         if (payment && payment.status === 'PAID') {
             await cancelPortOnePaymentIfNeeded(
                 payment.payment_id,
                 payment.amount,
                 reason || '관리자 직권 환불 처리 (고객센터/출판사 문의)'
             );
-            db.prepare("UPDATE payments SET status = 'CANCELLED' WHERE id = ?").run(payment.id);
         }
 
+        db.exec('BEGIN IMMEDIATE');
+        if (payment && payment.status === 'PAID') {
+            db.prepare("UPDATE payments SET status = 'CANCELLED' WHERE id = ? AND status = 'PAID'").run(payment.id);
+        }
         db.prepare('DELETE FROM user_books WHERE user_id = ? AND book_id = ?').run(userId, bookId);
         db.prepare('DELETE FROM user_book_reads WHERE user_id = ? AND book_id = ?').run(userId, bookId);
+        db.prepare('DELETE FROM refund_locks WHERE user_id = ? AND book_id = ?').run(userId, bookId);
+        db.exec('COMMIT');
 
         res.json({
             success: true,
             message: `'${userBook?.title || bookId}' 도서의 환불 및 서재 회수 처리가 완료되었습니다.`
         });
     } catch (err) {
+        try { db.exec('ROLLBACK'); } catch {}
         console.error('관리자 도서 환불 처리 오류:', err);
         console.error('관리자 환불 처리 실패:', err.message);
         res.status(500).json({ error: '관리자 환불 처리 중 서버 오류가 발생했습니다.' });
@@ -1251,6 +1408,7 @@ app.use((err, req, res, next) => {
     res.status(err.status === 413 ? 413 : 400).json({ error: '요청을 처리할 수 없습니다.' });
 });
 
-app.listen(PORT, () => {
-    console.log(`🚀 서버 구동 완료: 포트 ${PORT}`);
+const HOST = process.env.HOST || (isProduction ? '127.0.0.1' : '0.0.0.0');
+app.listen(PORT, HOST, () => {
+    console.log(`🚀 서버 구동 완료: ${HOST}:${PORT}`);
 });

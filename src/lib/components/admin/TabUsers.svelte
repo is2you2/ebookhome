@@ -33,9 +33,7 @@
 
     async function loadUsers() {
         try {
-            const res = await fetch("http://localhost:3000/api/admin/users", {
-                headers: { Authorization: `Bearer ${adminToken}` },
-            });
+            const res = await fetch("/api/admin/users");
             const data = await res.json();
             users = Array.isArray(data) ? data : [];
         } catch (e) {
@@ -52,10 +50,7 @@
         selectedUser = u;
         try {
             const res = await fetch(
-                `http://localhost:3000/api/admin/users/${u.id}/books`,
-                {
-                    headers: { Authorization: `Bearer ${adminToken}` },
-                },
+                `/api/admin/users/${u.id}/books`,
             );
             const data = await res.json();
             userOwnedBooks = Array.isArray(data) ? data : [];
@@ -68,12 +63,11 @@
     async function handleGrantBook() {
         if (!selectedUser || !grantBookId.trim()) return;
         await fetch(
-            `http://localhost:3000/api/admin/users/${selectedUser.id}/books`,
+            `/api/admin/users/${selectedUser.id}/books`,
             {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json",
-                    Authorization: `Bearer ${adminToken}`,
                 },
                 body: JSON.stringify({ bookId: grantBookId.trim() }),
             },
@@ -97,12 +91,11 @@
             return;
 
         const res = await fetch(
-            `http://localhost:3000/api/admin/users/${selectedUser.id}/books/${book.id}/refund`,
+            `/api/admin/users/${selectedUser.id}/books/${book.id}/refund`,
             {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json",
-                    Authorization: `Bearer ${adminToken}`,
                 },
                 body: JSON.stringify({
                     reason: "출판사/고객센터 관리자 직권 환불 처리",
@@ -126,10 +119,9 @@
         )
             return;
         await fetch(
-            `http://localhost:3000/api/admin/users/${selectedUser.id}/books/${bookId}`,
+            `/api/admin/users/${selectedUser.id}/books/${bookId}`,
             {
                 method: "DELETE",
-                headers: { Authorization: `Bearer ${adminToken}` },
             },
         );
         openUserModal(selectedUser);

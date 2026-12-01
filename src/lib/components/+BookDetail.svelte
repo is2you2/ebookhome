@@ -141,12 +141,8 @@
                                 3D 뷰어로 읽기
                             </button>
                         {:else}
-                            <!-- 🌟 뷰어를 5페이지 모드로 실행하는 미리보기 버튼 -->
-                            <button
-                                class="btn-secondary"
-                                onclick={() => onpreview?.(book)}
-                            >
-                                📖 5페이지 미리보기
+                            <button class="btn-secondary" disabled title="안전한 페이지 단위 미리보기 준비 중">
+                                📖 미리보기 준비 중
                             </button>
                             <button
                                 class="btn-primary buy"

@@ -59,7 +59,7 @@ function generateToken(payload, expiresIn = 7 * 24 * 60 * 60) {
     const header = { alg: 'HS256', typ: 'JWT' };
     const exp = Math.floor(Date.now() / 1000) + expiresIn;
     const now = Math.floor(Date.now() / 1000);
-    const body = { ...payload, iat: now, exp, iss: JWT_ISSUER, jti: crypto.randomUUID() };
+    const body = { ...payload, ver: 2, iat: now, exp, iss: JWT_ISSUER, jti: crypto.randomUUID() };
 
     const encodedHeader = base64UrlEncode(JSON.stringify(header));
     const encodedBody = base64UrlEncode(JSON.stringify(body));
@@ -105,7 +105,7 @@ function verifyToken(token) {
 
         // 만료 시간 검사
         const now = Math.floor(Date.now() / 1000);
-        if (!Number.isInteger(payload.exp) || payload.exp <= now || payload.iss !== JWT_ISSUER || !Number.isInteger(payload.iat) || payload.iat > now + 60) {
+        if (payload.ver !== 2 || !Number.isInteger(payload.exp) || payload.exp <= now || payload.iss !== JWT_ISSUER || !Number.isInteger(payload.iat) || payload.iat > now + 60) {
             return null; // 토큰 만료
         }
         if (!Number.isSafeInteger(payload.id) || payload.id <= 0) return null;
@@ -120,10 +120,7 @@ function verifyToken(token) {
  * 5. Express 필수 인증 미들웨어 (IDOR 공격 방어)
  */
 function authenticateToken(req, res, next) {
-    const authHeader = req.headers['authorization'];
-    const token = authHeader && authHeader.startsWith('Bearer ')
-        ? authHeader.slice(7)
-        : null;
+    const token = getRequestToken(req, 'ebook_session');
 
     if (!token) {
         return res.status(401).json({ error: '로그인이 필요한 요청입니다.' });
@@ -149,13 +146,24 @@ function authenticateToken(req, res, next) {
     next();
 }
 
+function getRequestToken(req, cookieName) {
+    const cookieHeader = req.headers.cookie || '';
+    for (const part of cookieHeader.split(';')) {
+        const separator = part.indexOf('=');
+        if (separator < 0 || part.slice(0, separator).trim() !== cookieName) continue;
+        try { return decodeURIComponent(part.slice(separator + 1).trim()); } catch { return null; }
+    }
+    const authHeader = req.headers['authorization'];
+    if (authHeader && authHeader.startsWith('Bearer ')) return authHeader.slice(7);
+    return null;
+}
+
 /**
  * 6. 선택적 인증 미들웨어 (비회원/회원 겸용 API용)
  */
 function optionalAuthenticateToken(req, res, next) {
-    const authHeader = req.headers['authorization'];
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-        const token = authHeader.slice(7);
+    const token = getRequestToken(req, 'ebook_session');
+    if (token) {
         const decoded = verifyToken(token);
         if (decoded && !decoded.role) {
             try {
@@ -174,5 +182,6 @@ module.exports = {
     generateToken,
     verifyToken,
     authenticateToken,
-    optionalAuthenticateToken
+    optionalAuthenticateToken,
+    getRequestToken
 };

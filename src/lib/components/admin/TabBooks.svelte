@@ -48,9 +48,7 @@
         if (!adminToken) return;
         isLoading = true;
         try {
-            const res = await fetch("http://localhost:3000/api/admin/books", {
-                headers: { Authorization: `Bearer ${adminToken}` },
-            });
+            const res = await fetch("/api/admin/books");
             const data = await res.json();
 
             if (!res.ok) {
@@ -97,16 +95,15 @@
         if (descFile) formData.append("desc_file", descFile);
 
         try {
-            const res = await fetch("http://localhost:3000/api/admin/books", {
+            const res = await fetch("/api/admin/books", {
                 method: "POST",
-                headers: { Authorization: `Bearer ${adminToken}` },
                 body: formData,
             });
             const result = await res.json();
             if (!res.ok) throw new Error(result.error);
 
             alert(
-                "도서가 등록되었습니다.\n(첫 장 표지 추출 및 5페이지 맛보기 파일이 자동 생성되었습니다)",
+                "도서가 등록되었습니다.\n(첫 장 표지가 추출되었습니다. 안전한 미리보기 생성은 비활성화되어 있습니다)",
             );
             id = "";
             title = "";
@@ -127,9 +124,8 @@
     }
 
     async function toggleActive(bookId: string) {
-        await fetch(`http://localhost:3000/api/admin/books/${bookId}/toggle`, {
+        await fetch(`/api/admin/books/${bookId}/toggle`, {
             method: "PATCH",
-            headers: { Authorization: `Bearer ${adminToken}` },
         });
         await loadBooks();
     }
@@ -137,9 +133,8 @@
     async function deleteBook(bookId: string) {
         if (!confirm("정말 이 도서와 모든 관련 파일을 삭제하시겠습니까?"))
             return;
-        await fetch(`http://localhost:3000/api/admin/books/${bookId}`, {
+        await fetch(`/api/admin/books/${bookId}`, {
             method: "DELETE",
-            headers: { Authorization: `Bearer ${adminToken}` },
         });
         await loadBooks();
     }
@@ -148,9 +143,8 @@
         if (!adminToken) return;
         isSyncing = true;
         try {
-            const res = await fetch("http://localhost:3000/api/admin/books/sync-fs", {
+            const res = await fetch("/api/admin/books/sync-fs", {
                 method: "POST",
-                headers: { Authorization: `Bearer ${adminToken}` }
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.error);
@@ -177,11 +171,10 @@
         if (!editingBook || !adminToken) return;
         isUpdating = true;
         try {
-            const res = await fetch(`http://localhost:3000/api/admin/books/${editingBook.id}`, {
+            const res = await fetch(`/api/admin/books/${editingBook.id}`, {
                 method: "PUT",
                 headers: {
                     "Content-Type": "application/json",
-                    Authorization: `Bearer ${adminToken}`
                 },
                 body: JSON.stringify({
                     title: editTitle,
@@ -207,13 +200,11 @@
 
 <div class="tab-books">
     <section class="card upload-section">
-        <h3>도서 등록 (원본 EPUB 1개로 자동 가공)</h3>
+        <h3>도서 등록 (원본 EPUB 업로드)</h3>
         <p class="guide-desc">
             정식 원본 EPUB 1개만 업로드하면, <strong
                 >첫 번째 장을 표지 이미지로 자동 추출</strong
-            >하고
-            <strong>5페이지 이후를 백지화한 맛보기 파일이 자동 생성</strong
-            >됩니다.
+            >합니다. 공개 미리보기는 페이지 단위 콘텐츠 보호가 준비될 때까지 비활성화되어 있습니다.
         </p>
 
         <form
@@ -350,13 +341,7 @@
                                         : "0"}원</td
                                 >
                                 <td>
-                                    {#if b.preview_epub_url}
-                                        <span class="badge green"
-                                            >자동 생성 완료</span
-                                        >
-                                    {:else}
-                                        <span class="badge gray">미등록</span>
-                                    {/if}
+                                    <span class="badge gray">미리보기 준비 중</span>
                                 </td>
                                 <td>
                                     <button

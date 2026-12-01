@@ -66,7 +66,7 @@ db.exec(`
     deleted_at DATETIME
   );
 
-  -- 도서 테이블 (정식 EPUB 및 5페이지 맛보기 파일 분리 지원)
+  -- 도서 테이블 (정식 EPUB 및 선택적 미리보기 경로)
   CREATE TABLE IF NOT EXISTS books (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
@@ -132,6 +132,15 @@ db.exec(`
     window_start INTEGER NOT NULL,
     blocked_until INTEGER NOT NULL DEFAULT 0
   );
+
+  CREATE TABLE IF NOT EXISTS refund_locks (
+    user_id INTEGER NOT NULL,
+    book_id TEXT NOT NULL,
+    started_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, book_id),
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
+    FOREIGN KEY (book_id) REFERENCES books (id) ON DELETE CASCADE
+  );
 `);
 
 for (const [table, column] of [['users', 'auth_version'], ['admins', 'auth_version']]) {
@@ -193,6 +202,7 @@ function restoreOrphanedBooks(database = db) {
         for (const entry of entries) {
             if (!entry.isDirectory()) continue;
             const bookId = entry.name;
+            if (!/^[a-zA-Z0-9_-]{1,80}$/.test(bookId)) continue;
 
             // 이미 DB에 존재하는지 확인
             const exists = database.prepare('SELECT id FROM books WHERE id = ?').get(bookId);
@@ -211,7 +221,8 @@ function restoreOrphanedBooks(database = db) {
             const descFile = files.find(f => /^(desc|description)\.txt$/i.test(f)) || null;
             const epubFile = files.find(f => f.toLowerCase() === 'book.epub') ||
                              files.find(f => f.toLowerCase().endsWith('.epub') && !f.toLowerCase().includes('preview')) ||
-                             'book.epub';
+                             null;
+            if (!epubFile || !fs.statSync(path.join(bookFolder, epubFile)).isFile()) continue;
             const previewFile = files.find(f => f.toLowerCase() === 'preview.epub') ||
                                 files.find(f => f.toLowerCase().includes('preview') && f.toLowerCase().endsWith('.epub')) ||
                                 null;
@@ -242,7 +253,7 @@ function restoreOrphanedBooks(database = db) {
                 videoRel,
                 epubRel,
                 previewRel,
-                1
+                0
             );
 
             recoveredList.push({ id: bookId, title });

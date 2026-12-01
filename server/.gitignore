@@ -1,3 +1,6 @@
 package-lock.json
 *.db*
 public/**/*
+.env
+.env.*
+!.env.example

@@ -26,7 +26,7 @@
     let isLoading = $state<boolean>(false);
     let isSignupMode = $state<boolean>(false);
 
-    const SERVER_URL = "http://localhost:3000";
+    const SERVER_URL = "";
 
     onMount(() => {
         const KAKAO_JS_KEY = "여기에_카카오_JAVASCRIPT_KEY_입력";
@@ -112,9 +112,9 @@
             <input
                 type="password"
                 id="password"
-                placeholder="6자리 이상 입력하세요"
+                placeholder="12자 이상 입력하세요"
                 bind:value={password}
-                minlength="6"
+                minlength="12"
                 required
                 disabled={isLoading}
             />

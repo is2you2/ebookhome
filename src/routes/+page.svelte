@@ -19,9 +19,9 @@
   });
 
   onMount(() => {
-    // 🌟 저장된 JWT 토큰 검증 및 유저 상태 복원
+    // 서버의 HttpOnly 쿠키 세션을 확인하고 사용자 상태를 복원
     initAuth();
-    recordVisit("http://localhost:3000");
+    recordVisit("");
     status.value = "main";
   });
 </script>

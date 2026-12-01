@@ -19,7 +19,7 @@ function getDB(): Promise<IDBDatabase> {
 
 export const indexed = {
     /**
-     * 🌟 암호화된 ArrayBuffer 1개만 IndexedDB에 저장 (낱개 이미지 유출 차단)
+     * Cache obfuscation only; content delivered to a purchaser can still be copied.
      */
     async saveEncryptedBook(bookId: string, encryptedBuffer: ArrayBuffer): Promise<void> {
         const db = await getDB();

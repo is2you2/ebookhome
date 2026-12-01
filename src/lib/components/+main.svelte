@@ -65,11 +65,13 @@
     // 소장 도서 목록
     let BookList = $state<BookInfo[]>([]);
     let StoreList = $state<BookInfo[]>([]);
+    const portOneStoreId = import.meta.env.VITE_PORTONE_STORE_ID || "";
+    const portOneChannelKey = import.meta.env.VITE_PORTONE_CHANNEL_KEY || "";
 
     // 🌟 서버 DB에 등록된 도서 목록을 불러오는 함수
     async function loadStoreBooks() {
         try {
-            const res = await fetch("http://localhost:3000/api/books");
+            const res = await fetch("/api/books");
             if (res.ok) {
                 const data = await res.json();
                 if (Array.isArray(data)) {
@@ -88,7 +90,7 @@
             return;
         }
         try {
-            const data = await fetchMyBooks("http://localhost:3000");
+            const data = await fetchMyBooks("");
             if (Array.isArray(data)) {
                 BookList = data;
             }
@@ -152,11 +154,8 @@
 
         // 서버 user_book_reads 테이블에 열람 이력 기록
         if (authToken.value) {
-            fetch(`http://localhost:3000/api/books/${book.id}/read`, {
+            fetch(`/api/books/${book.id}/read`, {
                 method: "POST",
-                headers: {
-                    Authorization: `Bearer ${authToken.value}`,
-                },
             }).catch((err) => console.warn("열람 이력 전송 실패:", err));
         }
     };
@@ -177,12 +176,11 @@
 
         try {
             const res = await fetch(
-                "http://localhost:3000/api/payments/refund",
+                "/api/payments/refund",
                 {
                     method: "POST",
                     headers: {
                         "Content-Type": "application/json",
-                        Authorization: `Bearer ${authToken.value}`,
                     },
                     body: JSON.stringify({ bookId: book.id }),
                 },
@@ -214,11 +212,8 @@
         }
     }
 
-    const previewBook = (book: BookInfo) => {
-        selectedBook = null;
-        isPreviewMode.value = true;
-        currentBook.value = { ...book };
-        isReadingMode.value = true;
+    const previewBook = (_book: BookInfo) => {
+        alert("현재 책 본문이 노출되지 않는 안전한 미리보기 기능을 준비 중입니다.");
     };
 
     function handleOpenDetail(book: BookInfo) {
@@ -235,9 +230,12 @@
 
             // 유료 도서(0원 초과)인 경우에만 PortOne 결제창 호출
             if (bookPrice > 0) {
+                if (!portOneStoreId || !portOneChannelKey) {
+                    throw new Error("결제 상점 설정이 완료되지 않았습니다.");
+                }
                 const response = await PortOne.requestPayment({
-                    storeId: "store-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
-                    channelKey: "channel-key-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxx",
+                    storeId: portOneStoreId,
+                    channelKey: portOneChannelKey,
                     paymentId: paymentId,
                     orderName: book.title,
                     totalAmount: bookPrice,
@@ -257,11 +255,10 @@
             }
 
             // 서버 결제 사후 검증 및 서재 지급 엔드포인트 호출
-            const verifyRes = await fetch("http://localhost:3000/api/payments/complete", {
+            const verifyRes = await fetch("/api/payments/complete", {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json",
-                    "Authorization": `Bearer ${authToken.value}`
                 },
                 body: JSON.stringify({
                     paymentId,

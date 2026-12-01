@@ -25,10 +25,7 @@
     async function loadPayments() {
         try {
             const res = await fetch(
-                "http://localhost:3000/api/admin/payments",
-                {
-                    headers: { Authorization: `Bearer ${adminToken}` },
-                },
+                "/api/admin/payments",
             );
             const data = await res.json();
             payments = Array.isArray(data) ? data : [];
@@ -54,12 +51,11 @@
             return;
 
         const res = await fetch(
-            `http://localhost:3000/api/admin/users/${p.user_id}/books/${p.book_id}/refund`,
+            `/api/admin/users/${p.user_id}/books/${p.book_id}/refund`,
             {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json",
-                    Authorization: `Bearer ${adminToken}`,
                 },
                 body: JSON.stringify({
                     reason: "결제 관리 탭에서 관리자 직권 환불 처리",

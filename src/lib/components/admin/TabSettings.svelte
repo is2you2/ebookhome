@@ -22,12 +22,40 @@
     let newPw = $state("");
     let message = $state("");
     let isError = $state(false);
+    interface RefundLock { user_id: number; book_id: string; email?: string; title?: string; payment_id?: string; payment_status?: string; started_at: string }
+    let refundLocks = $state<RefundLock[]>([]);
+    let isLoadingLocks = $state(false);
 
     async function loadStats() {
-        const res = await fetch("http://localhost:3000/api/admin/stats", {
-            headers: { Authorization: `Bearer ${adminToken}` },
-        });
+        if (!adminToken) return;
+        const res = await fetch("/api/admin/stats");
         stats = await res.json();
+    }
+
+    async function loadRefundLocks() {
+        isLoadingLocks = true;
+        try {
+            const res = await fetch("/api/admin/refund-locks");
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error);
+            refundLocks = Array.isArray(data) ? data : [];
+        } catch (err: any) {
+            message = err.message || "환불 대기 상태를 확인하지 못했습니다.";
+            isError = true;
+        } finally { isLoadingLocks = false; }
+    }
+
+    async function reconcileRefundLock(lock: RefundLock) {
+        if (!confirm(`${lock.email || lock.user_id} 회원의 ${lock.title || lock.book_id} 결제 상태를 포트원에서 다시 확인할까요?`)) return;
+        try {
+            const res = await fetch(`/api/admin/refund-locks/${lock.user_id}/${encodeURIComponent(lock.book_id)}/reconcile`, { method: "POST" });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error);
+            await loadRefundLocks();
+        } catch (err: any) {
+            message = err.message || "환불 상태 복구에 실패했습니다.";
+            isError = true;
+        }
     }
 
     $effect(() => {
@@ -38,12 +66,11 @@
         message = "";
         try {
             const res = await fetch(
-                "http://localhost:3000/api/admin/change-password",
+                "/api/admin/change-password",
                 {
                     method: "POST",
                     headers: {
                         "Content-Type": "application/json",
-                        Authorization: `Bearer ${adminToken}`,
                     },
                     body: JSON.stringify({
                         currentPassword: currentPw,
@@ -105,11 +132,27 @@
                 <input type="password" bind:value={currentPw} required />
             </label>
             <label>
-                <span>새 비밀번호 (8자 이상)</span>
-                <input type="password" bind:value={newPw} required />
+                <span>새 비밀번호 (12자 이상)</span>
+                <input type="password" bind:value={newPw} minlength="12" required />
             </label>
             <button type="submit" class="btn-save">비밀번호 변경</button>
         </form>
+    </section>
+
+    <section class="card refund-lock-card">
+        <h3>환불 상태 복구</h3>
+        <p>포트원 응답이 불명확했던 환불을 조회하고 결제 상태를 재검증합니다.</p>
+        <button class="btn-save" onclick={loadRefundLocks} disabled={isLoadingLocks}>
+            {isLoadingLocks ? "확인 중…" : "환불 대기 조회"}
+        </button>
+        {#each refundLocks as lock (lock.user_id + ":" + lock.book_id)}
+            <div class="refund-lock-row">
+                <span>{lock.email || lock.user_id} · {lock.title || lock.book_id} · {lock.payment_status || "상태 확인 필요"}</span>
+                <button class="btn-save" onclick={() => reconcileRefundLock(lock)}>포트원 상태 재확인</button>
+            </div>
+        {:else}
+            {#if refundLocks.length === 0 && !isLoadingLocks}<small>조회된 대기 상태가 없습니다.</small>{/if}
+        {/each}
     </section>
 </div>
 
@@ -152,6 +195,10 @@
         max-width: 440px;
         box-sizing: border-box;
     }
+    .refund-lock-card { margin-top: 18px; max-width: 760px; }
+    .refund-lock-card p { color: #aaa; font-size: 13px; margin: 0 0 12px; }
+    .refund-lock-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 12px 0; border-top: 1px solid #343444; color: #ddd; font-size: 13px; }
+    .refund-lock-row .btn-save { width: auto; white-space: nowrap; }
     h3 {
         margin: 0 0 16px 0;
         font-size: 15px;

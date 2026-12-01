@@ -5,24 +5,37 @@
     import TabUsers from "./TabUsers.svelte";
     import TabSettings from "./TabSettings.svelte";
     import { fade } from "svelte/transition";
+    import { onMount } from "svelte";
 
     let { onexit }: { onexit?: () => void } = $props();
 
     type AdminTab = "books" | "payments" | "users" | "settings";
     let currentTab = $state<AdminTab>("books");
 
-    let adminToken = $state<string>(
-        sessionStorage.getItem("admin_token") || "",
-    );
-    let adminName = $state<string>(sessionStorage.getItem("admin_name") || "");
+    let adminToken = $state<string>("");
+    let adminName = $state<string>("");
     let loginId = $state<string>("");
     let loginPw = $state<string>("");
     let loginError = $state<string>("");
 
+    onMount(async () => {
+        try {
+            sessionStorage.removeItem("admin_token");
+            sessionStorage.removeItem("admin_name");
+        } catch { /* 기존 토큰 정리는 저장소가 사용 가능한 경우에만 수행 */ }
+        try {
+            const res = await fetch("/api/admin/me", { credentials: "same-origin" });
+            if (!res.ok) return;
+            const admin = await res.json();
+            adminToken = "cookie-session";
+            adminName = admin.name;
+        } catch { /* 로그인 화면으로 유지 */ }
+    });
+
     async function handleLogin() {
         loginError = "";
         try {
-            const res = await fetch("http://localhost:3000/api/admin/login", {
+            const res = await fetch("/api/admin/login", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ loginId, password: loginPw }),
@@ -30,10 +43,8 @@
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || "로그인 실패");
 
-            adminToken = data.token;
+            adminToken = "cookie-session";
             adminName = data.admin.name;
-            sessionStorage.setItem("admin_token", data.token);
-            sessionStorage.setItem("admin_name", data.admin.name);
         } catch (err: any) {
             loginError = err.message;
         }
@@ -42,8 +53,7 @@
     function handleLogout() {
         adminToken = "";
         adminName = "";
-        sessionStorage.removeItem("admin_token");
-        sessionStorage.removeItem("admin_name");
+        void fetch("/api/admin/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
     }
 </script>
 
