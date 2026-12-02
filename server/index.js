@@ -4,6 +4,7 @@ const express = require('express');
 const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
+const zlib = require('node:zlib');
 const multer = require('multer');
 const JSZip = require('jszip');
 
@@ -181,10 +182,150 @@ setInterval(() => {
 // -------------------------------------------------------------
 const UPLOAD_ROOT = path.join(__dirname, 'public', 'assets', 'books');
 const PUBLIC_ROOT = path.join(__dirname, 'public');
+const UPLOAD_STAGING_ROOT = path.join(__dirname, '.upload-staging');
+function createBlankPreviewPng() {
+    const crc32 = (buffer) => {
+        let crc = 0xffffffff;
+        for (const byte of buffer) {
+            crc ^= byte;
+            for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+        }
+        return (crc ^ 0xffffffff) >>> 0;
+    };
+    const chunk = (type, data) => {
+        const typeBuffer = Buffer.from(type, 'ascii');
+        const length = Buffer.alloc(4);
+        length.writeUInt32BE(data.length);
+        const checksum = Buffer.alloc(4);
+        checksum.writeUInt32BE(crc32(Buffer.concat([typeBuffer, data])));
+        return Buffer.concat([length, typeBuffer, data, checksum]);
+    };
+    const header = Buffer.alloc(13);
+    header.writeUInt32BE(1, 0);
+    header.writeUInt32BE(1, 4);
+    header[8] = 8;
+    header[9] = 6; // RGBA
+    const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    const pixels = zlib.deflateSync(Buffer.from([0, 255, 255, 255, 255]));
+    return Buffer.concat([signature, chunk('IHDR', header), chunk('IDAT', pixels), chunk('IEND', Buffer.alloc(0))]);
+}
+const BLANK_PREVIEW_IMAGE = createBlankPreviewPng();
 
 function ensurePrivateDirectory(dirPath) {
     fs.mkdirSync(dirPath, { recursive: true, mode: 0o700 });
     if (process.platform !== 'win32') fs.chmodSync(dirPath, 0o700);
+}
+
+function cleanupUploadStage(req) {
+    const stageDir = req.uploadStageDir;
+    if (typeof stageDir !== 'string' || !stageDir.startsWith(UPLOAD_STAGING_ROOT + path.sep)) return;
+    try { fs.rmSync(stageDir, { recursive: true, force: true }); }
+    catch (err) { console.warn('Upload staging cleanup failed:', err.message); }
+    try {
+        if (fs.existsSync(UPLOAD_STAGING_ROOT) && fs.readdirSync(UPLOAD_STAGING_ROOT).length === 0) fs.rmdirSync(UPLOAD_STAGING_ROOT);
+    } catch {}
+}
+
+function cleanupEmptyBookDirectory(bookId) {
+    if (typeof bookId !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(bookId)) return;
+    const dirPath = path.join(UPLOAD_ROOT, bookId);
+    try {
+        if (fs.existsSync(dirPath) && fs.statSync(dirPath).isDirectory() && fs.readdirSync(dirPath).length === 0) {
+            fs.rmdirSync(dirPath);
+        }
+    } catch (err) { console.warn('Empty book directory cleanup failed:', err.message); }
+}
+
+function cleanupEmptyBookDirectories() {
+    if (!fs.existsSync(UPLOAD_ROOT)) return;
+    let removed = 0;
+    for (const entry of fs.readdirSync(UPLOAD_ROOT, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !/^[a-zA-Z0-9_-]{1,80}$/.test(entry.name)) continue;
+        const dirPath = path.join(UPLOAD_ROOT, entry.name);
+        try {
+            if (fs.readdirSync(dirPath).length === 0) {
+                fs.rmdirSync(dirPath);
+                removed += 1;
+            }
+        } catch (err) { console.warn('Empty book directory cleanup failed:', err.message); }
+    }
+    if (removed) console.info(`Removed ${removed} empty book upload ${removed === 1 ? 'directory' : 'directories'}.`);
+}
+
+async function createImagePreviewEpub(sourceZip, imagePaths, title, author) {
+    if (imagePaths.length === 0) throw new Error('미리보기용 이미지 페이지를 찾을 수 없습니다.');
+
+    const previewZip = new JSZip();
+    const xmlEscape = (value) => String(value || '').replace(/[&<>"']/g, (character) => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;'
+    })[character]);
+    const pageItems = [];
+    let expandedBytes = 0;
+
+    previewZip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
+    previewZip.file('META-INF/container.xml', '<?xml version="1.0" encoding="UTF-8"?>' +
+        '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">' +
+        '<rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>');
+
+    for (let index = 0; index < imagePaths.length; index += 1) {
+        const pageNumber = String(index + 1).padStart(3, '0');
+        const originalPath = imagePaths[index];
+        const isVisiblePreviewPage = index < 5 || index === imagePaths.length - 1;
+        const sourceEntry = isVisiblePreviewPage ? sourceZip.file(originalPath) : null;
+        if (isVisiblePreviewPage && !sourceEntry) throw new Error(`미리보기 페이지 파일을 읽을 수 없습니다: ${originalPath}`);
+        const extension = isVisiblePreviewPage ? path.extname(originalPath).toLowerCase() : '.png';
+        const mediaType = isVisiblePreviewPage
+            ? ({ '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' })[extension]
+            : 'image/png';
+        if (!mediaType) throw new Error(`지원하지 않는 미리보기 이미지 형식입니다: ${extension || '(확장자 없음)'}`);
+        const imageHref = `Images/page-${pageNumber}${extension}`;
+        const pageHref = `Text/page-${pageNumber}.xhtml`;
+        let imageBuffer = BLANK_PREVIEW_IMAGE;
+        if (isVisiblePreviewPage) {
+            const imageBytes = sourceEntry._data?.uncompressedSize || 0;
+            if (imageBytes <= 0 || imageBytes > 20 * 1024 * 1024) throw new Error('미리보기 페이지 이미지가 20MB 제한을 초과했거나 비어 있습니다.');
+            expandedBytes += imageBytes;
+            if (expandedBytes > 50 * 1024 * 1024) throw new Error('첫 5개 이미지와 뒷표지 미리보기의 총 크기가 50MB 제한을 초과했습니다.');
+            imageBuffer = await sourceEntry.async('nodebuffer');
+        }
+
+        previewZip.file(`OEBPS/${imageHref}`, imageBuffer);
+        previewZip.file(`OEBPS/${pageHref}`, `<?xml version="1.0" encoding="UTF-8"?>` +
+            `<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="ko" lang="ko"><head>` +
+            `<title>미리보기 ${index + 1}페이지</title><meta charset="UTF-8"/></head><body>` +
+            `<img src="../${imageHref}" alt="${index + 1}페이지" style="max-width:100%;height:auto"/>` +
+            `</body></html>`);
+        pageItems.push({ pageNumber, imageHref, pageHref, mediaType });
+    }
+
+    const manifest = [
+        '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>',
+        ...pageItems.flatMap((page) => [
+            `<item id="page-${page.pageNumber}" href="${page.pageHref}" media-type="application/xhtml+xml"/>`,
+            `<item id="image-${page.pageNumber}" href="${page.imageHref}" media-type="${page.mediaType}"/>`
+        ])
+    ].join('');
+    const spine = pageItems.map((page) => `<itemref idref="page-${page.pageNumber}"/>`).join('');
+    const toc = pageItems.map((page, index) => `<li><a href="${page.pageHref}">페이지 ${index + 1}</a></li>`).join('');
+    const identifier = crypto.randomUUID();
+
+    previewZip.file('OEBPS/nav.xhtml', `<?xml version="1.0" encoding="UTF-8"?>` +
+        `<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="ko" lang="ko">` +
+        `<head><title>목차</title></head><body><nav epub:type="toc"><h1>목차</h1><ol>${toc}</ol></nav></body></html>`);
+    previewZip.file('OEBPS/content.opf', `<?xml version="1.0" encoding="UTF-8"?>` +
+        `<package xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/" ` +
+        `unique-identifier="book-id" version="3.0" xml:lang="ko"><metadata>` +
+        `<dc:identifier id="book-id">urn:uuid:${identifier}</dc:identifier>` +
+        `<dc:title>${xmlEscape(title)}</dc:title><dc:creator>${xmlEscape(author)}</dc:creator>` +
+        `<dc:language>ko</dc:language><meta property="dcterms:modified">${new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')}</meta>` +
+        `</metadata><manifest>${manifest}</manifest><spine>${spine}</spine></package>`);
+
+    const buffer = await previewZip.generateAsync({
+        type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 }
+    });
+    if (buffer.length > 50 * 1024 * 1024) throw new Error('생성된 미리보기 EPUB이 50MB 제한을 초과했습니다.');
+    const visiblePages = imagePaths.length > 5 ? Math.min(6, imagePaths.length) : imagePaths.length;
+    return { buffer, pages: imagePaths.length, visiblePages, expandedBytes };
 }
 
 function securePrivateTree(dirPath) {
@@ -201,6 +342,7 @@ function securePrivateTree(dirPath) {
 
 // The Node process can still serve these files, while other OS users cannot read them.
 securePrivateTree(PUBLIC_ROOT);
+cleanupEmptyBookDirectories();
 
 app.use('/assets', (req, res, next) => {
     if (/\/drawings(?:\/|$)/i.test(req.path)) {
@@ -242,12 +384,17 @@ function authenticateAdmin(req, res, next) {
 // -------------------------------------------------------------
 const storage = multer.diskStorage({
     destination: (req, file, cb) => {
-        const bookId = req.body.id || `book_${Date.now()}`;
-        if (!/^[a-zA-Z0-9_-]{1,80}$/.test(bookId)) return cb(new Error('Invalid book id'));
-        req.uploadedBookId = bookId;
-        const bookDir = path.join(UPLOAD_ROOT, bookId);
-        ensurePrivateDirectory(bookDir);
-        cb(null, bookDir);
+        if (typeof req.uploadRequestId !== 'string' || !/^[a-f0-9-]{36}$/i.test(req.uploadRequestId)) {
+            return cb(new Error('Invalid upload request id'));
+        }
+        const stageDir = path.join(UPLOAD_STAGING_ROOT, req.uploadRequestId);
+        try {
+            req.uploadStageDir = stageDir;
+            ensurePrivateDirectory(stageDir);
+            cb(null, stageDir);
+        } catch (err) {
+            cb(err);
+        }
     },
     filename: (req, file, cb) => {
         const ext = path.extname(file.originalname).toLowerCase();
@@ -256,7 +403,7 @@ const storage = multer.diskStorage({
         else if (file.fieldname === 'video_thumbnail') fileName = `cover${ext}`;
         else if (file.fieldname === 'desc_file') fileName = `desc.txt`;
         else if (file.fieldname === 'epub_file') fileName = `book.epub`;
-        else if (file.fieldname === 'preview_epub_file') fileName = `preview.epub`;
+        else if (file.fieldname === 'preview_epub_file') fileName = `public_preview.epub`;
         else fileName = `${file.fieldname}_${Date.now()}${ext}`;
         cb(null, fileName);
     }
@@ -264,15 +411,18 @@ const storage = multer.diskStorage({
 
 const uploadBookFiles = multer({
     storage,
-    limits: { fileSize: 50 * 1024 * 1024, files: 3, fields: 20 },
+    // The original EPUB processing limit is 250 MB; field-specific caps are checked after upload.
+    limits: { fileSize: 250 * 1024 * 1024, files: 4, fields: 20 },
     fileFilter(req, file, cb) {
         const allowed = file.fieldname === 'epub_file' ? /\.epub$/i.test(file.originalname)
+            : file.fieldname === 'preview_epub_file' ? /\.epub$/i.test(file.originalname)
             : file.fieldname === 'video_thumbnail' ? /\.(mp4|webm)$/i.test(file.originalname)
             : file.fieldname === 'desc_file' ? /\.txt$/i.test(file.originalname) : false;
         cb(allowed ? null : new Error('Unsupported upload type'), allowed);
     }
 }).fields([
     { name: 'epub_file', maxCount: 1 },
+    { name: 'preview_epub_file', maxCount: 1 },
     { name: 'video_thumbnail', maxCount: 1 },
     { name: 'desc_file', maxCount: 1 }
 ]);
@@ -454,6 +604,27 @@ function resolveBookFile(relativePath) {
     } catch { return null; }
 }
 
+function getPublicPreviewVersion(bookId, previewPath) {
+    const allowedPaths = [
+        `assets/books/${bookId}/public_preview.epub`,
+        `assets/books/${bookId}/preview.epub`
+    ];
+    if (!allowedPaths.includes(previewPath)) return null;
+    const fullPath = resolveBookFile(previewPath);
+    if (!fullPath) return null;
+    try {
+        const stat = fs.statSync(fullPath);
+        if (!stat.isFile()) return null;
+        return `${stat.size}-${stat.mtimeMs}-${stat.ino}`;
+    } catch { return null; }
+}
+
+function serializePublicBook(book) {
+    const { preview_epub_url: previewPath, ...publicBook } = book;
+    const previewVersion = getPublicPreviewVersion(book.id, previewPath);
+    return { ...publicBook, has_preview: previewVersion ? 1 : 0, preview_version: previewVersion };
+}
+
 // -------------------------------------------------------------
 // [스토어 및 내 서재 도서 API]
 // -------------------------------------------------------------
@@ -463,12 +634,12 @@ app.get('/api/books', (req, res) => {
     try {
         const books = db.prepare(`
             SELECT id, title, author, publisher, price, original_price, desc,
-                   description_url, thumbnail, video_thumbnail
+                   description_url, thumbnail, video_thumbnail, preview_epub_url
             FROM books
             WHERE is_active = 1
             ORDER BY created_at DESC
         `).all();
-        res.json(books);
+        res.json(books.map(serializePublicBook));
     } catch (err) {
         console.error('스토어 도서 목록 조회 에러:', err);
         res.status(500).json({ error: '스토어 도서 목록 조회 실패' });
@@ -478,9 +649,10 @@ app.get('/api/books', (req, res) => {
 // 2. 단건 도서 상세 정보
 app.get('/api/books/:id', (req, res) => {
     try {
-        const book = db.prepare('SELECT id, title, author, publisher, price, original_price, desc, description_url, thumbnail, video_thumbnail, is_active, created_at FROM books WHERE id = ? AND is_active = 1').get(req.params.id);
+        const book = db.prepare(`SELECT id, title, author, publisher, price, original_price, desc, description_url, thumbnail, video_thumbnail, is_active, created_at, preview_epub_url
+            FROM books WHERE id = ? AND is_active = 1`).get(req.params.id);
         if (!book) return res.status(404).json({ error: '도서를 찾을 수 없습니다.' });
-        res.json(book);
+        res.json(serializePublicBook(book));
     } catch (err) {
         res.status(500).json({ error: '도서 조회 오류' });
     }
@@ -572,10 +744,36 @@ app.get('/api/books/:id/download', requireBookOwnership, (req, res) => {
     }
 });
 
-// Public preview delivery stays disabled until content-aware truncation is implemented.
+// Only an explicitly curated, separate excerpt EPUB is available to anonymous visitors.
 app.get('/api/books/:id/preview', (req, res) => {
-    // Image replacement alone cannot guarantee that reflowable EPUB text is truncated.
-    return res.status(404).json({ error: '안전한 페이지 단위 미리보기를 준비 중입니다.' });
+    const { id: bookId } = req.params;
+    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(bookId)) return res.status(404).json({ error: '미리보기를 찾을 수 없습니다.' });
+    try {
+        const book = db.prepare('SELECT title, preview_epub_url FROM books WHERE id = ? AND is_active = 1').get(bookId);
+        const allowedPaths = [
+            `assets/books/${bookId}/public_preview.epub`,
+            `assets/books/${bookId}/preview.epub`
+        ];
+        if (!book || !allowedPaths.includes(book.preview_epub_url)) {
+            return res.status(404).json({ error: '공개용으로 등록된 미리보기가 없습니다.' });
+        }
+        const fullPath = resolveBookFile(book.preview_epub_url);
+        if (!fullPath || !fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+            return res.status(404).json({ error: '미리보기 파일을 찾을 수 없습니다.' });
+        }
+        const stat = fs.statSync(fullPath);
+        res.writeHead(200, {
+            'Content-Type': 'application/epub+zip',
+            'Content-Length': stat.size,
+            'Content-Disposition': `inline; filename="preview_${bookId}.epub"`,
+            'Cache-Control': 'public, max-age=3600',
+            'X-Content-Type-Options': 'nosniff'
+        });
+        fs.createReadStream(fullPath).pipe(res);
+    } catch (err) {
+        console.error('미리보기 스트리밍 실패:', err);
+        res.status(500).json({ error: '미리보기 전송에 실패했습니다.' });
+    }
 });
 
 // 6. 하위 호환용 스트리밍 라우트 (/api/books/:id/epub)
@@ -948,7 +1146,7 @@ app.post('/api/admin/login', async (req, res) => {
         const normalizedLoginId = loginId.trim().toLowerCase();
         const loginKey = accountLoginKey('admin', normalizedLoginId);
         if (isAccountLoginBlocked(loginKey)) return res.status(429).json({ error: '관리자 로그인 시도가 잠시 제한되었습니다.' });
-        const admin = db.prepare('SELECT * FROM admins WHERE login_id = ?').get(loginId);
+        const admin = db.prepare('SELECT * FROM admins WHERE login_id = ?').get(normalizedLoginId);
         if (!admin) {
             recordFailedAccountLogin(loginKey);
             return res.status(401).json({ error: '관리자 계정 정보가 일치하지 않습니다.' });
@@ -1065,6 +1263,14 @@ app.post('/api/admin/change-password', authenticateAdmin, async (req, res) => {
 // [관리자 API] 2. 도서 관리 (JSZip 자동 가공 파이프라인 단일 버전 유지)
 // -------------------------------------------------------------
 app.post('/api/admin/books', authenticateAdmin, limitConcurrentBookUploads, (req, res) => {
+    const uploadRequestId = crypto.randomUUID();
+    const uploadId = uploadRequestId.slice(0, 12);
+    req.uploadRequestId = uploadRequestId;
+    const uploadStartedAt = Date.now();
+    let uploadStage = 'multipart';
+    console.info(`[book-upload:${uploadId}] started`, JSON.stringify({
+        contentLength: req.get('content-length') || null
+    }));
     uploadBookFiles(req, res, async (err) => {
         let permissionFailure = false;
         if (req.files) {
@@ -1072,43 +1278,126 @@ app.post('/api/admin/books', authenticateAdmin, limitConcurrentBookUploads, (req
                 if (process.platform !== 'win32') {
                     try { fs.chmodSync(uploaded.path, 0o600); } catch (permissionError) {
                         permissionFailure = true;
-                        console.error('Uploaded file permission update failed:', permissionError.message);
+                        console.error(`[book-upload:${uploadId}] failed`, JSON.stringify({
+                            stage: 'file-permissions', code: permissionError.code || null,
+                            message: permissionError.message, stack: permissionError.stack
+                        }));
                     }
                 }
             }
         }
-        if (permissionFailure) return res.status(500).json({ error: '업로드 파일 접근 권한을 안전하게 설정하지 못했습니다.' });
-        if (err) return res.status(400).json({ error: '업로드 파일이 제한을 초과했거나 형식이 올바르지 않습니다.' });
+        if (permissionFailure) {
+            cleanupUploadStage(req);
+            return res.status(500).json({ error: '업로드 파일 접근 권한을 안전하게 설정하지 못했습니다.', requestId: uploadId });
+        }
+        if (err) {
+            console.error(`[book-upload:${uploadId}] failed`, JSON.stringify({
+                stage: 'multipart', code: err.code || null, field: err.field || null,
+                message: err.message, stack: err.stack
+            }));
+            cleanupUploadStage(req);
+            cleanupEmptyBookDirectory(req.body?.id);
+            return res.status(400).json({ error: '업로드 파일이 제한을 초과했거나 형식이 올바르지 않습니다.', requestId: uploadId });
+        }
+
+        const fieldSizeLimits = {
+            epub_file: 250 * 1024 * 1024,
+            preview_epub_file: 50 * 1024 * 1024,
+            video_thumbnail: 50 * 1024 * 1024,
+            desc_file: 2 * 1024 * 1024
+        };
+        const oversizedFile = Object.entries(req.files || {})
+            .flatMap(([field, uploadedFiles]) => uploadedFiles.map((file) => ({ field, file })))
+            .find(({ field, file }) => file.size > fieldSizeLimits[field]);
+        if (oversizedFile) {
+            console.warn(`[book-upload:${uploadId}] rejected`, JSON.stringify({
+                stage: 'file-size-validation', field: oversizedFile.field,
+                bytes: oversizedFile.file.size, maxBytes: fieldSizeLimits[oversizedFile.field]
+            }));
+            cleanupUploadStage(req);
+            cleanupEmptyBookDirectory(req.body?.id);
+            return res.status(413).json({ error: '첨부 파일이 허용된 크기를 초과했습니다.', requestId: uploadId });
+        }
 
         const { id, title, author, publisher, price, original_price, desc } = req.body;
-        const bookId = req.uploadedBookId || id;
+        const bookId = id || `book_${Date.now()}`;
 
         if (typeof bookId !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(bookId) || !title || !author) {
-            return res.status(400).json({ error: '도서 식별자, 제목, 저자는 필수 항목입니다.' });
+            console.warn(`[book-upload:${uploadId}] rejected`, JSON.stringify({
+                stage: 'request-validation', hasId: !!bookId, hasTitle: !!title, hasAuthor: !!author
+            }));
+            cleanupUploadStage(req);
+            cleanupEmptyBookDirectory(bookId);
+            return res.status(400).json({ error: '도서 식별자, 제목, 저자는 필수 항목입니다.', requestId: uploadId });
         }
 
         const files = req.files || {};
         const epubFileObj = files['epub_file'] ? files['epub_file'][0] : null;
+        const previewFileObj = files['preview_epub_file'] ? files['preview_epub_file'][0] : null;
 
         if (!epubFileObj && !req.body.epub_url) {
-            return res.status(400).json({ error: '원본 EPUB 파일이 필요합니다.' });
+            console.warn(`[book-upload:${uploadId}] rejected`, JSON.stringify({
+                stage: 'request-validation', bookId, reason: 'missing-original-epub'
+            }));
+            cleanupUploadStage(req);
+            cleanupEmptyBookDirectory(bookId);
+            return res.status(400).json({ error: '원본 EPUB 파일이 필요합니다.', requestId: uploadId });
         }
 
         const bookDir = path.join(UPLOAD_ROOT, bookId);
+        const stagingDir = req.uploadStageDir;
         let thumbnailRel = `assets/books/${bookId}/thumbnail.jpg`;
         const videoRel = files['video_thumbnail'] ? `assets/books/${bookId}/${files['video_thumbnail'][0].filename}` : null;
         const descRel = files['desc_file'] ? `assets/books/${bookId}/${files['desc_file'][0].filename}` : null;
         let epubRel = `assets/books/${bookId}/book.epub`;
-        let previewRel = null;
+        let previewRel = previewFileObj || epubFileObj ? `assets/books/${bookId}/public_preview.epub` : null;
+        let originalEpubBuffer = null;
+        let createdBookDirectory = false;
+        const processed = { originalBytes: 0, previewBytes: 0, epubEntries: 0, expandedBytes: 0 };
 
         try {
+            if (previewFileObj) {
+                uploadStage = 'preview-validation';
+                const previewStat = fs.statSync(previewFileObj.path);
+                processed.previewBytes = previewStat.size;
+                if (previewStat.size > 50 * 1024 * 1024) throw new Error('공개 미리보기는 50MB 이하만 업로드할 수 있습니다.');
+                const previewBuffer = fs.readFileSync(previewFileObj.path);
+                if (epubFileObj) {
+                    originalEpubBuffer = fs.readFileSync(epubFileObj.path);
+                    const originalHash = crypto.createHash('sha256').update(originalEpubBuffer).digest('hex');
+                    const previewHash = crypto.createHash('sha256').update(previewBuffer).digest('hex');
+                    if (originalHash === previewHash) throw new Error('원본과 동일한 파일은 공개 미리보기로 등록할 수 없습니다.');
+                }
+                const previewZip = await JSZip.loadAsync(previewBuffer, { createFolders: false });
+                const previewEntries = Object.values(previewZip.files).filter((entry) => !entry.dir);
+                const previewExpandedSize = previewEntries.reduce((sum, entry) => sum + (entry._data?.uncompressedSize || 0), 0);
+                processed.previewEntries = previewEntries.length;
+                const unsafePreviewEntry = previewEntries.some((entry) => {
+                    const uncompressedSize = entry._data?.uncompressedSize || 0;
+                    const compressedSize = entry._data?.compressedSize || 0;
+                    return uncompressedSize > 20 * 1024 * 1024 ||
+                        (uncompressedSize > 1024 * 1024 && (!compressedSize || uncompressedSize / compressedSize > 200));
+                });
+                if (previewEntries.length > 1000 || previewExpandedSize > 50 * 1024 * 1024 || unsafePreviewEntry) {
+                    throw new Error('공개 미리보기 EPUB의 내부 파일 크기 제한을 초과했습니다.');
+                }
+                const mimetypeFile = previewZip.file('mimetype');
+                if (!mimetypeFile || await mimetypeFile.async('string') !== 'application/epub+zip' || !previewZip.file('META-INF/container.xml')) {
+                    throw new Error('유효한 EPUB 형식의 공개 미리보기 파일을 선택해 주세요.');
+                }
+            }
+
             // 원본 EPUB 업로드 시 제한된 크기의 표지 이미지 추출
             if (epubFileObj) {
-                const epubBuffer = fs.readFileSync(epubFileObj.path);
-                if (epubBuffer.length > 50 * 1024 * 1024) throw new Error('업로드 파일 크기 제한을 초과했습니다.');
+                uploadStage = 'original-epub-parse';
+                const epubBuffer = originalEpubBuffer || fs.readFileSync(epubFileObj.path);
+                processed.originalBytes = epubBuffer.length;
+                if (epubBuffer.length > 250 * 1024 * 1024) throw new Error('업로드 파일 크기 제한을 초과했습니다.');
                 const zip = await JSZip.loadAsync(epubBuffer, { createFolders: false });
-                if (Object.keys(zip.files).length > 5000) throw new Error('EPUB 내부 파일 수 제한을 초과했습니다.');
+                processed.epubEntries = Object.keys(zip.files).length;
+                if (processed.epubEntries > 5000) throw new Error('EPUB 내부 파일 수 제한을 초과했습니다.');
                 const expandedSize = Object.values(zip.files).reduce((sum, entry) => sum + (entry._data?.uncompressedSize || 0), 0);
+                processed.expandedBytes = expandedSize;
                 if (expandedSize > 150 * 1024 * 1024) throw new Error('EPUB 압축 해제 크기 제한을 초과했습니다.');
 
                 const imagePaths = Object.keys(zip.files)
@@ -1122,14 +1411,48 @@ app.post('/api/admin/books', authenticateAdmin, limitConcurrentBookUploads, (req
                     throw new Error('표지 이미지 크기 제한을 초과했습니다.');
                 }
 
-                // 1. 표지 자동 생성 (첫 장)
+                // 1. 표지 자동 생성 (첫 장), private staging directory에 먼저 생성
+                uploadStage = 'cover-extraction';
                 const firstImageBuffer = await zip.file(imagePaths[0]).async('nodebuffer');
-                fs.writeFileSync(path.join(bookDir, 'thumbnail.jpg'), firstImageBuffer);
-                fs.chmodSync(path.join(bookDir, 'thumbnail.jpg'), 0o600);
+                fs.writeFileSync(path.join(stagingDir, 'thumbnail.jpg'), firstImageBuffer, { mode: 0o600 });
 
-                // Preview publishing stays disabled until the source can be truncated by actual page content.
+                // Preview contains only the first five page images, with no source EPUB documents.
+                if (!previewFileObj) {
+                    uploadStage = 'preview-generation';
+                    const generatedPreview = await createImagePreviewEpub(zip, imagePaths, title, author);
+                    const previewPath = path.join(stagingDir, 'public_preview.epub');
+                    fs.writeFileSync(previewPath, generatedPreview.buffer, { mode: 0o600 });
+                    if (process.platform !== 'win32') fs.chmodSync(previewPath, 0o600);
+                    processed.previewBytes = generatedPreview.buffer.length;
+                    processed.previewPages = generatedPreview.pages;
+                    processed.previewVisiblePages = generatedPreview.visiblePages;
+                    processed.previewExpandedBytes = generatedPreview.expandedBytes;
+                }
+
             }
 
+            uploadStage = 'asset-commit';
+            if (stagingDir && fs.existsSync(stagingDir)) {
+                const bookDirectoryExisted = fs.existsSync(bookDir);
+                ensurePrivateDirectory(bookDir);
+                createdBookDirectory = !bookDirectoryExisted;
+                for (const filename of fs.readdirSync(stagingDir)) {
+                    const sourcePath = path.join(stagingDir, filename);
+                    const destinationPath = path.join(bookDir, filename);
+                    if (!fs.statSync(sourcePath).isFile()) continue;
+                    try {
+                        fs.renameSync(sourcePath, destinationPath);
+                    } catch (moveError) {
+                        if (moveError.code !== 'EXDEV') throw moveError;
+                        fs.copyFileSync(sourcePath, destinationPath);
+                        if (process.platform !== 'win32') fs.chmodSync(destinationPath, 0o600);
+                        fs.unlinkSync(sourcePath);
+                    }
+                    if (process.platform !== 'win32') fs.chmodSync(destinationPath, 0o600);
+                }
+            }
+
+            uploadStage = 'database-save';
             db.prepare(`
                 INSERT INTO books (id, title, author, publisher, price, original_price, desc, description_url, thumbnail, video_thumbnail, epub_url, preview_epub_url)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1147,14 +1470,36 @@ app.post('/api/admin/books', authenticateAdmin, limitConcurrentBookUploads, (req
                 thumbnailRel, videoRel, epubRel, previewRel
             );
 
+            cleanupUploadStage(req);
+
+            console.info(`[book-upload:${uploadId}] completed`, JSON.stringify({
+                bookId, ...processed, durationMs: Date.now() - uploadStartedAt
+            }));
+
             res.json({
                 success: true,
-                message: '도서 등록 및 첫 장 표지 추출이 완료되었습니다. 안전한 미리보기 생성은 비활성화되어 있습니다.',
-                bookId
+                message: previewFileObj
+                    ? '도서 등록 및 공개용 별도 미리보기 파일 등록이 완료되었습니다.'
+                    : epubFileObj
+                        ? '첫 5개 이미지와 마지막 이미지를 공개하고 중간 페이지는 흰 페이지로 채운 미리보기를 생성했습니다.'
+                        : '도서 정보가 업데이트되었습니다.',
+                bookId,
+                requestId: uploadId
             });
         } catch (processErr) {
-            console.error('EPUB 처리 중 에러:', processErr.message);
-            res.status(500).json({ error: 'EPUB 가공 처리 중 서버 오류가 발생했습니다.' });
+            console.error(`[book-upload:${uploadId}] failed`, JSON.stringify({
+                stage: uploadStage, bookId, code: processErr.code || null,
+                message: processErr.message, stack: processErr.stack,
+                ...processed, durationMs: Date.now() - uploadStartedAt
+            }));
+            cleanupUploadStage(req);
+            if (createdBookDirectory) {
+                try { fs.rmSync(bookDir, { recursive: true, force: true }); }
+                catch (cleanupError) { console.warn('Failed upload directory cleanup failed:', cleanupError.message); }
+            } else {
+                cleanupEmptyBookDirectory(bookId);
+            }
+            res.status(500).json({ error: 'EPUB 가공 처리 중 서버 오류가 발생했습니다.', requestId: uploadId });
         }
     });
 });

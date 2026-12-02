@@ -42,6 +42,7 @@
     let videoFile: File | null = null;
     let descFile: File | null = null;
     let epubFile: File | null = null;
+    let previewFile: File | null = null;
 
     // 🌟 안전한 도서 목록 수신 함수
     async function loadBooks() {
@@ -91,6 +92,7 @@
         formData.append("desc", desc);
 
         formData.append("epub_file", epubFile);
+        if (previewFile) formData.append("preview_epub_file", previewFile);
         if (videoFile) formData.append("video_thumbnail", videoFile);
         if (descFile) formData.append("desc_file", descFile);
 
@@ -100,10 +102,17 @@
                 body: formData,
             });
             const result = await res.json();
-            if (!res.ok) throw new Error(result.error);
+            if (!res.ok) {
+                const requestRef = result.requestId
+                    ? ` (요청 ID: ${result.requestId})`
+                    : "";
+                throw new Error(`${result.error || "업로드 요청 실패"}${requestRef}`);
+            }
 
             alert(
-                "도서가 등록되었습니다.\n(첫 장 표지가 추출되었습니다. 안전한 미리보기 생성은 비활성화되어 있습니다)",
+                previewFile
+                    ? "도서와 공개용 발췌 미리보기가 등록되었습니다."
+                    : "도서가 등록되고 첫 5개와 마지막 이미지는 보존한 미리보기가 생성되었습니다.",
             );
             id = "";
             title = "";
@@ -113,6 +122,7 @@
             videoFile = null;
             descFile = null;
             epubFile = null;
+            previewFile = null;
 
             // 🌟 등록 즉시 목록 비동기 동기화
             await loadBooks();
@@ -200,11 +210,9 @@
 
 <div class="tab-books">
     <section class="card upload-section">
-        <h3>도서 등록 (원본 EPUB 업로드)</h3>
+        <h3>도서 등록 및 자동 미리보기 생성</h3>
         <p class="guide-desc">
-            정식 원본 EPUB 1개만 업로드하면, <strong
-                >첫 번째 장을 표지 이미지로 자동 추출</strong
-            >합니다. 공개 미리보기는 페이지 단위 콘텐츠 보호가 준비될 때까지 비활성화되어 있습니다.
+            원본 EPUB은 구매자 전용입니다. 별도 파일을 올리지 않으면 첫 5개 이미지와 마지막 이미지는 공개하고, 중간 페이지는 흰 페이지로 바꾼 미리보기를 자동 생성해 책 두께를 유지합니다. 별도 발췌 EPUB을 올리면 자동 생성본 대신 업로드 파일 전체가 비회원에게 제공됩니다.
         </p>
 
         <form
@@ -267,6 +275,15 @@
                         required
                     />
                 </label>
+                <label class="highlight">
+                    <span>🌐 공개용 발췌 EPUB (.epub) [선택·자동 생성본 대체]</span>
+                    <input
+                        type="file"
+                        accept=".epub"
+                        onchange={(e) => (previewFile = e.currentTarget.files?.[0] || null)}
+                    />
+                    <small>업로드 파일 전체가 공개됩니다. 공개 허가된 내용만 포함하세요. 최대 50MB. 미업로드 시 첫 5개와 마지막 이미지를 제외한 페이지는 흰 이미지로 생성합니다.</small>
+                </label>
                 <label>
                     <span>영상 표지 (.mp4, 선택 옵션)</span>
                     <input
@@ -289,8 +306,8 @@
 
             <button type="submit" class="btn-submit" disabled={isSubmitting}>
                 {isSubmitting
-                    ? "EPUB 분석 및 자동 생성 중..."
-                    : "도서 등록 및 자동 가공 실행"}
+                    ? "EPUB 처리 중..."
+                    : "도서 등록"}
             </button>
         </form>
     </section>
@@ -341,7 +358,11 @@
                                         : "0"}원</td
                                 >
                                 <td>
-                                    <span class="badge gray">미리보기 준비 중</span>
+                                    {#if b.preview_epub_url?.endsWith("/public_preview.epub") || b.preview_epub_url?.endsWith("/preview.epub")}
+                                        <span class="badge green">공개 발췌본 등록</span>
+                                    {:else}
+                                        <span class="badge gray">미리보기 없음</span>
+                                    {/if}
                                 </td>
                                 <td>
                                     <button

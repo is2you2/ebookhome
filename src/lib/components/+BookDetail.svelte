@@ -141,8 +141,8 @@
                                 3D 뷰어로 읽기
                             </button>
                         {:else}
-                            <button class="btn-secondary" disabled title="안전한 페이지 단위 미리보기 준비 중">
-                                📖 미리보기 준비 중
+                            <button class="btn-secondary" onclick={() => onpreview?.(book)}>
+                                📖 미리보기
                             </button>
                             <button
                                 class="btn-primary buy"

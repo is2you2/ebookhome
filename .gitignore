@@ -27,3 +27,4 @@ vite.config.ts.timestamp-*
 *.epub
 **/thumbnail.jpg
 static/assets/thumbnail.jpg
+/server/.upload-staging/

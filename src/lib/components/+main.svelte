@@ -212,8 +212,15 @@
         }
     }
 
-    const previewBook = (_book: BookInfo) => {
-        alert("현재 책 본문이 노출되지 않는 안전한 미리보기 기능을 준비 중입니다.");
+    const previewBook = (book: BookInfo) => {
+        if (!book.has_preview) {
+            alert("현재 이 도서의 공개 미리보기가 준비되지 않았습니다.");
+            return;
+        }
+        selectedBook = null;
+        isPreviewMode.value = true;
+        currentBook.value = { ...book };
+        isReadingMode.value = true;
     };
 
     function handleOpenDetail(book: BookInfo) {

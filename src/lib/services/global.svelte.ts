@@ -7,6 +7,8 @@ export interface BookInfo {
     description_url?: string;       // 🌟 긴 본문 텍스트(.txt) 파일 경로
     thumbnail: string;
     video_thumbnail?: string;       // 비디오 표지 파일 경로 (.mp4 등)
+    has_preview?: number | boolean;
+    preview_version?: string | null;
     epub_url: string;
     author: string;
     publisher?: string;             // 출판사

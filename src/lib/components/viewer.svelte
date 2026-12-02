@@ -35,7 +35,8 @@
     thumbnail: string;
     video_thumbnail?: string; // 영상 표지 경로 (cover.mp4)
     epub_url: string; // 정식 원본 EPUB 경로 (book.epub)
-    preview_epub_url?: string;
+    has_preview?: number | boolean;
+    preview_version?: string | null;
     author: string;
     publisher?: string; // 🌟 출판사
     price?: number; // 판매가
@@ -2360,9 +2361,12 @@
 
     try {
       // 🌟 맛보기 모드와 정식 구매본의 캐시 키 분리 (맛보기 파일이 정식본 캐시를 덮어쓰지 않도록 방어)
-      const bookCacheKey = isPreviewMode.value ? `${info.id}_preview` : info.id;
+      const bookCacheKey = isPreviewMode.value
+        ? `${info.id}_preview_${info.preview_version || "legacy"}`
+        : info.id;
       if (options?.forceReloadCache) {
         await indexed.removeEncryptedBook(`${info.id}_preview`);
+        await indexed.removeEncryptedBook(bookCacheKey);
         await indexed.removeEncryptedBook(info.id);
       }
       let encrypted = await indexed.loadEncryptedBook(bookCacheKey);
@@ -2417,7 +2421,7 @@
 
       for (let i = 0, len = PagePaths.length; i < len; i++) {
         // 맛보기 상태이고 5페이지 이후라면 생성 자체를 건너뜀 (완전 빈 페이지로 바인딩)
-        if (isPreviewMode.value && i >= 5) continue;
+        if (isPreviewMode.value && i >= 5 && i !== PagePaths.length - 1) continue;
 
         const blob = await getImageBlob(inMemoryZip, PagePaths[i]);
 
@@ -2496,7 +2500,7 @@
     pageIdx: number,
   ): Promise<THREE.Texture | null> {
     if (!inMemoryZip || !PagePaths || !PagePaths[pageIdx]) return null;
-    if (isPreviewMode.value && pageIdx >= 5) return null; // 맛보기 제한
+    if (isPreviewMode.value && pageIdx >= 5 && pageIdx !== PagePaths.length - 1) return null; // 마지막 뒷표지는 공개
 
     const cacheKey = `p_${pageIdx}`;
     const existingState = highResPageDrawStates.get(pageIdx);
@@ -2795,7 +2799,7 @@
     const targetObj = obj.getObjectByName(isFront ? "Plane" : "Plane_1");
 
     // 맛보기 모드에서 5페이지 이후는 완전 백색 텍스처로 강제
-    if (isPreviewMode.value && i >= 5) {
+    if (isPreviewMode.value && i >= 5 && i !== PagePaths.length - 1) {
       isBlank = true;
     }
 
@@ -3643,8 +3647,16 @@
         <button
           transition:button_anim
           class="button_style"
-          onclick={showFrontCover}>표지</button
+          onclick={showFrontCover}
         >
+          {isPreviewMode.value
+            ? LookCoverStatus === "idle"
+              ? "책 열기"
+              : LookCoverStatus === "back"
+                ? "앞표지 보기"
+                : "뒷표지 보기"
+            : "표지"}
+        </button>
       {/if}
 
       {#if isEPubLoaded && UserViewPage}

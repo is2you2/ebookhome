@@ -172,7 +172,7 @@ for (const [table, column] of [['users', 'auth_version'], ['admins', 'auth_versi
         if (db.prepare('SELECT id FROM admins LIMIT 1').get()) return;
         const { salt, hash } = await hashPassword(password);
         db.prepare('INSERT INTO admins (login_id, password_hash, salt, name) VALUES (?, ?, ?, ?)')
-            .run(loginId.slice(0, 100), hash, salt, '최고관리자');
+            .run(loginId.trim().toLowerCase().slice(0, 100), hash, salt, '최고관리자');
         console.log('Initial administrator provisioned from environment configuration.');
     } catch (err) {
         console.error('Administrator provisioning failed:', err.message);
