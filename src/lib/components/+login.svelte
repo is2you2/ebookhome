@@ -1,11 +1,8 @@
 <!-- src/lib/components/+login.svelte -->
 <script lang="ts">
-    import { onMount } from "svelte";
     import {
         registerUser,
-        socialLogin,
         loginUser,
-        currentUser,
     } from "$lib/services/server.svelte";
     import { status } from "$lib/services/global.svelte";
 
@@ -19,7 +16,6 @@
         onsuccess?: () => void;
     } = $props();
 
-    let Kakao: any;
 
     let email = $state<string>("");
     let password = $state<string>("");
@@ -27,13 +23,6 @@
     let isSignupMode = $state<boolean>(false);
 
     const SERVER_URL = "";
-
-    onMount(() => {
-        const KAKAO_JS_KEY = "여기에_카카오_JAVASCRIPT_KEY_입력";
-        if (typeof Kakao !== "undefined" && !Kakao.isInitialized()) {
-            Kakao.init(KAKAO_JS_KEY);
-        }
-    });
 
     async function handleEmailSubmit(e: Event) {
         e.preventDefault();
@@ -58,28 +47,6 @@
         }
 
         isLoading = false;
-    }
-
-    function handleKakaoLogin() {
-        if (typeof Kakao === "undefined") return alert("카카오 SDK 로드 실패");
-
-        isLoading = true;
-        Kakao.Auth.login({
-            success: function (authObj: any) {
-                socialLogin("kakao", authObj.access_token, SERVER_URL).then((result) => {
-                    if (result.success) {
-                        status.value = "main";
-                        onsuccess?.();
-                    } else {
-                        alert(result.error);
-                    }
-                }).finally(() => { isLoading = false; });
-            },
-            fail: (err: any) => {
-                console.error(err);
-                isLoading = false;
-            },
-        });
     }
 
     function toggleMode() {
@@ -114,12 +81,18 @@
                 id="password"
                 placeholder="12자 이상 입력하세요"
                 bind:value={password}
-                minlength="12"
+                minlength={isSignupMode ? 12 : 1} maxlength="256"
                 required
                 disabled={isLoading}
             />
         </div>
 
+        {#if isSignupMode}
+            <label><input type="checkbox" required />
+                <a href="/documents/terms.txt" target="_blank" rel="noopener">이용약관</a>에 동의하고
+                <a href="/documents/privacy-policy.txt" target="_blank" rel="noopener">개인정보 처리방침</a>을 확인했습니다.
+            </label>
+        {/if}
         <button type="submit" class="submit-btn" disabled={isLoading}>
             {#if isLoading}
                 처리 중...
@@ -128,19 +101,6 @@
             {/if}
         </button>
     </form>
-
-    <div class="divider">
-        <span>또는</span>
-    </div>
-
-    <button
-        class="kakao-btn"
-        type="button"
-        onclick={handleKakaoLogin}
-        disabled={isLoading}
-    >
-        카카오로 1초만에 시작하기
-    </button>
 
     <div class="login-footer">
         <!-- svelte-ignore a11y_invalid_attribute -->
@@ -249,48 +209,6 @@
 
     .submit-btn:disabled {
         opacity: 0.6;
-        cursor: not-allowed;
-    }
-
-    .divider {
-        display: flex;
-        align-items: center;
-        text-align: center;
-        margin: 22px 0;
-        color: rgba(255, 255, 255, 0.25);
-        font-size: 12px;
-    }
-
-    .divider::before,
-    .divider::after {
-        content: "";
-        flex: 1;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-    }
-
-    .divider span {
-        padding: 0 10px;
-    }
-
-    .kakao-btn {
-        width: 100%;
-        padding: 13px;
-        background-color: #fee500;
-        color: #191919;
-        border: none;
-        border-radius: 10px;
-        font-size: 14px;
-        font-weight: 600;
-        cursor: pointer;
-        transition: opacity 0.2s;
-    }
-
-    .kakao-btn:hover:not(:disabled) {
-        opacity: 0.9;
-    }
-
-    .kakao-btn:disabled {
-        opacity: 0.5;
         cursor: not-allowed;
     }
 

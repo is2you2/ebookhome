@@ -96,7 +96,7 @@
   let PAGE_THICKNESS = 0.001;
   let singlePageForm = false;
   let LookCoverStatus = $state("idle");
-  let CurrentBookInfo: BookInfo;
+  let CurrentBookInfo = $state.raw<BookInfo>();
 
   // Viewer state and transient page data are kept in memory
   let inMemoryZip: JSZip | null = null;
@@ -2380,7 +2380,7 @@
         let downloadUrl: string;
         if (isPreviewMode.value) {
           // 🌟 맛보기 전용 스트림 중계 API 호출 (실제 파일 경로 완전 은닉)
-          downloadUrl = `/api/books/${info.id}/preview`;
+          downloadUrl = `/api/books/${info.id}/preview?v=${encodeURIComponent(info.preview_version || "legacy")}`;
         } else {
           // 🌟 정식 도서: 서버 소장 권한 검증 미들웨어를 거쳐 스트림 중계 다운로드
           downloadUrl = `/api/books/${info.id}/download`;

@@ -65,6 +65,17 @@
     // 소장 도서 목록
     let BookList = $state<BookInfo[]>([]);
     let StoreList = $state<BookInfo[]>([]);
+    let seller = $state("");
+    let pendingOrder = $state<{ paymentId: string; bookId: string } | null>(null);
+    $effect(() => {
+        const user = currentUser.value;
+        pendingOrder = null;
+        if (!user) return;
+        try {
+            const saved = localStorage.getItem("pending-order-" + user.id);
+            if (saved) pendingOrder = JSON.parse(saved);
+        } catch { /* 저장소를 사용할 수 없는 환경 */ }
+    });
     const portOneStoreId = import.meta.env.VITE_PORTONE_STORE_ID || "";
     const portOneChannelKey = import.meta.env.VITE_PORTONE_CHANNEL_KEY || "";
 
@@ -101,6 +112,9 @@
 
     $effect(() => {
         loadStoreBooks();
+        fetch(documentPaths.business).then(r => r.ok ? r.text() : "")
+            .then(t => seller = t.split("\n").filter(line => /^(상호|대표자|사업자등록번호|사업장 소재지|통신판매업|고객 문의)/.test(line)).join(" · "))
+            .catch(() => {});
     });
 
     $effect(() => {
@@ -227,35 +241,66 @@
         selectedBook = book;
     }
 
+    let returnHandled = false;
+    $effect(() => {
+        const order = pendingOrder;
+        const params = new URLSearchParams(location.search);
+        if (!order || returnHandled || params.get("paymentId") !== order.paymentId) return;
+        const book = StoreList.find(item => item.id === order.bookId);
+        if (!book || isProcessingPayment) return;
+        returnHandled = true;
+        if (params.has("code")) {
+            alert("결제가 완료되지 않았습니다. 결제 내역을 확인해 주세요.");
+            return;
+        }
+        isProcessingPayment = true;
+        void processBookPayment(book, order.paymentId).finally(() => isProcessingPayment = false);
+    });
+
     /** 실제 결제 및 서재 지급 공통 로직 */
-    async function processBookPayment(book: BookInfo) {
+    async function processBookPayment(book: BookInfo, retryId?: string) {
         try {
             const bookPrice = Number(book.price) || 0;
-            const paymentId = bookPrice > 0
-                ? `order_${book.id}_${Date.now()}`
-                : `free_${book.id}_${Date.now()}`;
-
-            // 유료 도서(0원 초과)인 경우에만 PortOne 결제창 호출
-            if (bookPrice > 0) {
+            const user = currentUser.value;
+            if (!user) return;
+            if (!retryId && pendingOrder) {
+                activeTab = "store";
+                alert("전체 도서에서 이전 결제 결과를 먼저 확인해 주세요.");
+                return;
+            }
+            if (!retryId && BookList.some(item => item.id === book.id)) {
+                activeTab = "myBooks";
+                return;
+            }
+            const storageKey = "pending-order-" + user.id;
+            const paymentId = retryId || (bookPrice > 0 ? "" : "free_") + crypto.randomUUID();
+            if (!retryId && bookPrice > 0) {
+                if (!confirm(`「${book.title}」 ${bookPrice.toLocaleString()}원\n결제 후 내 서재에서 바로 열람할 수 있습니다. 열람을 시작하면 청약철회가 제한될 수 있습니다. 미열람 환불은 내 서재에서 신청할 수 있습니다.\n즉시 제공에 동의하고 결제하시겠습니까?`)) return;
                 if (!portOneStoreId || !portOneChannelKey) {
                     throw new Error("결제 상점 설정이 완료되지 않았습니다.");
                 }
+                const order = { paymentId, bookId: book.id };
+                localStorage.setItem(storageKey, JSON.stringify(order));
+                pendingOrder = order;
                 const response = await PortOne.requestPayment({
                     storeId: portOneStoreId,
                     channelKey: portOneChannelKey,
                     paymentId: paymentId,
+                    redirectUrl: window.location.origin + "/",
                     orderName: book.title,
                     totalAmount: bookPrice,
                     currency: "CURRENCY_KRW",
                     payMethod: "CARD",
                     customer: {
-                        email: currentUser.value?.email || "customer@example.com",
+                        email: user.email,
                         fullName: currentUser.value?.email ? currentUser.value.email.split("@")[0] : "구매자",
                     },
                     customData: { userId: currentUser.value?.id, bookId: book.id },
                 });
 
                 if (response?.code != null) {
+                    localStorage.removeItem(storageKey);
+                    pendingOrder = null;
                     alert(`결제가 취소되었습니다: ${response.message}`);
                     return;
                 }
@@ -278,6 +323,11 @@
                 throw new Error(verifyData.error || "서버 결제 검증에 실패했습니다.");
             }
 
+            if (retryId || bookPrice > 0) {
+                localStorage.removeItem(storageKey);
+                pendingOrder = null;
+                history.replaceState(history.state, "", location.pathname);
+            }
             // 🌟 구매 정보 변경 시 해당 도서의 미리보기/암호화 캐시를 즉시 초기화하여 정식 열람 시 전체 페이지 로드 보장
             try {
                 await indexed.removeEncryptedBook(`${book.id}_preview`);
@@ -416,6 +466,23 @@
                         </div>
                     </div>
 
+                    {#if pendingOrder}
+                        {@const order = pendingOrder}
+                        <p>결제 확인 대기 중 · {order.paymentId}</p>
+                        <button class="text-btn" disabled={isProcessingPayment} onclick={async () => {
+                            const book = StoreList.find(b => b.id === order.bookId);
+                            if (!book) return alert("도서 확인이 필요합니다. 주문번호로 고객센터에 문의해 주세요.");
+                            isProcessingPayment = true;
+                            try { await processBookPayment(book, order.paymentId); }
+                            finally { isProcessingPayment = false; }
+                        }}>결제 결과 확인 및 서재에 추가</button>
+                        <button class="text-btn" onclick={() => {
+                            if (confirm("실제 결제가 취소된 경우에만 대기 표시를 지우세요. 결제 취소나 환불은 진행되지 않습니다.")) {
+                                localStorage.removeItem("pending-order-" + currentUser.value?.id);
+                                pendingOrder = null;
+                            }
+                        }}>대기 표시 지우기</button>
+                    {/if}
                     <div class="book-grid">
                         {#each filteredStoreList as book}
                             <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -485,6 +552,13 @@
                         {/each}
                     </div>
 
+                    <footer class="seller">
+                        <p>{seller}</p>
+                        <button class="text-btn" onclick={() => openDocument("business")}>사업자 정보</button>
+                        <button class="text-btn" onclick={() => openDocument("terms")}>이용약관</button>
+                        <button class="text-btn" onclick={() => openDocument("privacy")}>개인정보 처리방침</button>
+                        <button class="text-btn" onclick={() => openDocument("license")}>오픈소스 라이선스</button>
+                    </footer>
                     <!-- 내 서재 -->
                 {:else if activeTab === "myBooks"}
                     {#if !currentUser.value}
@@ -679,11 +753,10 @@
                 <div
                     class="modal-backdrop"
                     in:fade={{ duration: 150 }}
-                    onclick={() => (openModal = null)}
+                    onclick={(e) => { if (e.target === e.currentTarget) openModal = null; }}
                 >
                     <article
                         class="modal-box"
-                        onclick={(e) => e.stopPropagation()}
                     >
                         <div class="modal-header">
                             <h3>
@@ -854,6 +927,7 @@
         border-color: rgba(255, 255, 255, 0.5);
     }
 
+    .seller { margin: 2rem 0; font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
     .book-grid {
         display: grid;
         grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
@@ -1170,10 +1244,7 @@
     .auth-action-btn:active {
         transform: scale(0.98);
     }
-    .login-btn {
-        background: #3b82f6;
-        color: #fff;
-    }
+
     .logout-btn {
         background: rgba(239, 68, 68, 0.15);
         color: #ef4444;

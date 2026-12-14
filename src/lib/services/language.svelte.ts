@@ -35,7 +35,7 @@ export function initLanguage() {
 /**
  * CSV 로딩 (p5 제거 버전)
  */
-export async function loadSelectedLang(url = '/assets/data/translate.csv') {
+export async function loadSelectedLang(url = '/i18n/translate.csv') {
     try {
         const res = await fetch(url);
         const csv = await res.text();

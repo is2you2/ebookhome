@@ -4,6 +4,7 @@ const path = require('node:path');
 const repositoryRoot = path.resolve(__dirname, '..');
 const lockfiles = ['package-lock.json', 'server/package-lock.json'];
 const packages = new Map();
+const notices = new Map();
 
 for (const relativeLockfile of lockfiles) {
     const lockfilePath = path.join(repositoryRoot, relativeLockfile);
@@ -52,6 +53,15 @@ for (const relativeLockfile of lockfiles) {
         const sources = packages.get(id) || new Set();
         sources.add(relativeLockfile);
         packages.set(id, sources);
+        if (fs.existsSync(packagePath)) {
+            for (const entry of fs.readdirSync(packagePath, { withFileTypes: true })) {
+                if (!entry.isFile() || !/^(license|copying|notice)(?:$|[.-](?:txt|md|apache|mit|bsd).*)/i.test(entry.name)) continue;
+                const body = fs.readFileSync(path.join(packagePath, entry.name), 'utf8').replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '').trim();
+                if (!body) continue;
+                if (!notices.has(body)) notices.set(body, new Set());
+                notices.get(body).add(id);
+            }
+        }
     }
 }
 
@@ -61,7 +71,7 @@ const lines = [
     `생성일: ${new Date().toISOString().slice(0, 10)}`,
     '',
     '이 서비스는 다음 npm 패키지를 사용합니다. package.json/package-lock.json과 설치된 패키지 메타데이터를 기준으로 생성했으며, 오래된 패키지는 함께 제공된 LICENSE 파일에서 식별자를 보완했습니다.',
-    '직접 의존성, 전이 의존성, 개발 의존성을 포함합니다. 배포 전 실제 산출물에 포함된 패키지와 각 패키지의 LICENSE/NOTICE 원문을 대조해 주세요.',
+    '직접 의존성, 전이 의존성, 개발 의존성을 포함합니다. 설치된 패키지에서 수집한 라이선스 및 고지문을 아래에 수록합니다.',
     '“라이선스 확인 필요”로 표시된 패키지는 해당 배포물의 라이선스 고지를 별도로 확인해야 합니다.',
     '',
     `패키지·버전·라이선스 항목: ${sortedPackages.length}개`,
@@ -72,6 +82,7 @@ for (const [id, sources] of sortedPackages) {
     lines.push(`- ${id} | ${[...sources].sort().join(', ')}`);
 }
 
+for (const [body, ids] of notices) lines.push('', [...ids].sort().join(', '), '', body);
 const outputPath = path.join(repositoryRoot, 'static/documents/open-source-licenses.txt');
 fs.mkdirSync(path.dirname(outputPath), { recursive: true });
 fs.writeFileSync(outputPath, `${lines.join('\n')}\n`, 'utf8');

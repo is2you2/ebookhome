@@ -1,5 +1,5 @@
 // server/index.js
-require('dotenv').config();
+require('dotenv').config({ path: require('node:path').join(__dirname, '.env') });
 const express = require('express');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -8,6 +8,18 @@ const zlib = require('node:zlib');
 const multer = require('multer');
 const JSZip = require('jszip');
 
+const buildRoot = path.resolve(__dirname, '../build');
+if (process.env.NODE_ENV === 'production') {
+    require('./release').checkServer(process.env);
+    if (!fs.existsSync(path.join(buildRoot, 'index.html'))) throw new Error('Run npm run build:release first.');
+    require('./release').checkDocuments(buildRoot);
+    const marker = path.join(buildRoot, '.release.json');
+    if (!fs.existsSync(marker)) throw Error('Run npm run build:release first.');
+    const config = JSON.parse(fs.readFileSync(marker, 'utf8'));
+    if (config.storeId !== process.env.PORTONE_STORE_ID || config.origin !== process.env.PUBLIC_ORIGIN) {
+        throw Error('운영 도메인 또는 결제 상점이 빌드 설정과 다릅니다.');
+    }
+}
 const { db, restoreOrphanedBooks } = require('./db');
 const {
     hashPassword,
@@ -19,6 +31,9 @@ const {
     getRequestToken
 } = require('./auth');
 
+if (process.env.NODE_ENV === 'production' && !db.prepare('SELECT 1 FROM admins LIMIT 1').get() && !process.env.ADMIN_LOGIN_ID) {
+    throw Error('최초 관리자 계정 설정이 필요합니다.');
+}
 const app = express();
 const USER_COOKIE = 'ebook_session';
 const ADMIN_COOKIE = 'ebook_admin';
@@ -344,21 +359,18 @@ function securePrivateTree(dirPath) {
 securePrivateTree(PUBLIC_ROOT);
 cleanupEmptyBookDirectories();
 
-app.use('/assets', (req, res, next) => {
-    if (/\/drawings(?:\/|$)/i.test(req.path)) {
-        return res.status(404).end();
+// Only the public catalog assets are directly accessible.
+app.get('/assets/books/:id/:filename', (req, res) => {
+    const { id, filename } = req.params;
+    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(id) ||
+        !/^(?:thumbnail\.(?:jpe?g|png|webp)|(?:cover|video_thumbnail|preview)\.(?:mp4|webm)|(?:desc|description)\.txt)$/i.test(filename)) {
+        return res.sendStatus(404);
     }
-    // EPUB 파일은 원본과 미리보기를 모두 전용 API로만 전달한다.
-    if (req.path.toLowerCase().endsWith('.epub')) {
-        return res.status(403).json({ error: '도서는 전용 스트리밍 API를 이용해 주세요.' });
-    }
-    next();
-}, express.static(path.join(__dirname, 'public', 'assets'), {
-    setHeaders: (res) => {
-        res.setHeader('Access-Control-Allow-Origin', '*');
-        res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
-    }
-}));
+    const file = resolveBookFile(`assets/books/${id}/${filename}`);
+    if (!file || file !== path.join(UPLOAD_ROOT, id, filename)) return res.sendStatus(404);
+    res.sendFile(file);
+});
+app.use('/assets/books', (req, res) => res.sendStatus(404));
 
 // -------------------------------------------------------------
 // 관리자 인가 미들웨어
@@ -428,6 +440,9 @@ const uploadBookFiles = multer({
 ]);
 
 let activeBookUploads = 0;
+function validPrice(value) {
+    return ['string', 'number'].includes(typeof value) && /^\d+$/.test(String(value)) && Number.isSafeInteger(Number(value));
+}
 function limitConcurrentBookUploads(req, res, next) {
     if (activeBookUploads >= 2) return res.status(503).json({ error: '도서 업로드가 집중되어 있습니다. 잠시 후 다시 시도해 주세요.' });
     activeBookUploads += 1;
@@ -521,6 +536,7 @@ app.post('/api/login', async (req, res) => {
 
 // 3. Social login: validate the provider access token server-side.
 app.post('/api/auth/social', async (req, res) => {
+    if (isProduction) return res.sendStatus(404);
     const { provider, accessToken } = req.body;
     if (provider !== 'kakao' || typeof accessToken !== 'string' || accessToken.length < 10 || accessToken.length > 4096) {
         return res.status(400).json({ error: '소셜 로그인 정보가 부족합니다.' });
@@ -881,7 +897,7 @@ app.post('/api/books/:id/drawings', authenticateToken, (req, res) => {
 // -------------------------------------------------------------
 app.post('/api/payments/complete', authenticateToken, async (req, res) => {
     const { paymentId, bookId } = req.body;
-    if (typeof paymentId !== 'string' || paymentId.length > 200 || typeof bookId !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(bookId)) {
+    if (typeof paymentId !== 'string' || !/^[a-zA-Z0-9_-]{1,200}$/.test(paymentId) || typeof bookId !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(bookId)) {
         return res.status(400).json({ error: '결제 식별자(paymentId)와 도서 식별자(bookId)가 필요합니다.' });
     }
 
@@ -890,7 +906,9 @@ app.post('/api/payments/complete', authenticateToken, async (req, res) => {
         const book = db.prepare('SELECT id, title, price FROM books WHERE id = ? AND is_active = 1').get(bookId);
         if (!book) return res.status(404).json({ error: '결제 대상 도서를 찾을 수 없습니다.' });
 
-        const bookPrice = Number(book.price) || 0;
+        const bookPrice = Number(book.price);
+        if (!Number.isSafeInteger(bookPrice) || bookPrice < 0) return res.status(400).json({ error: '도서 가격을 확인해 주세요.' });
+        if (bookPrice > 0 && /^(free_|manual_grant_)/.test(paymentId)) return res.sendStatus(400);
         let verifiedPayment = null;
 
         if (bookPrice <= 0) {
@@ -951,6 +969,12 @@ app.post('/api/payments/complete', authenticateToken, async (req, res) => {
         if (existingPayment && (existingPayment.user_id !== req.user.id || existingPayment.book_id !== bookId || existingPayment.amount !== amount || existingPayment.status !== 'PAID')) {
             throw new Error('PAYMENT_ID_CONFLICT');
         }
+        const ownership = db.prepare('SELECT payment_id FROM user_books WHERE user_id = ? AND book_id = ?').get(req.user.id, bookId);
+        if (existingPayment || ownership) {
+            db.exec('ROLLBACK');
+            if (existingPayment && ownership?.payment_id === paymentId) return res.json({ success: true, paymentId, bookId });
+            return res.status(409).json({ error: '이미 소장했거나 처리된 주문입니다. 중복 결제 시 고객센터에 문의해 주세요.' });
+        }
         if (bookPrice > 0) {
             let customData;
             try { customData = typeof verifiedPayment.customData === 'string' ? JSON.parse(verifiedPayment.customData) : verifiedPayment.customData; } catch {}
@@ -962,7 +986,7 @@ app.post('/api/payments/complete', authenticateToken, async (req, res) => {
             INSERT INTO payments (payment_id, user_id, book_id, amount, currency, status, pay_method, raw_data)
             VALUES (?, ?, ?, ?, 'KRW', 'PAID', ?, ?)
             ON CONFLICT(payment_id) DO NOTHING
-        `).run(paymentId, req.user.id, bookId, amount, payMethod, JSON.stringify(verifiedPayment));
+        `).run(paymentId, req.user.id, bookId, amount, payMethod, JSON.stringify({ id: paymentId, status: verifiedPayment.status, amount, payMethod }));
 
         db.prepare(`
             INSERT INTO user_books (user_id, book_id, payment_id, purchased_at)
@@ -997,14 +1021,8 @@ app.post('/api/payments/complete', authenticateToken, async (req, res) => {
 
 // 🌟 PortOne V2 결제 취소 연동 및 DB 환불 공통 헬퍼
 async function cancelPortOnePaymentIfNeeded(paymentId, amount, reason) {
-    if (
-        paymentId &&
-        !String(paymentId).startsWith('free_') &&
-        !String(paymentId).startsWith('manual_grant_') &&
-        Number(amount) > 0 &&
-        PORTONE_API_SECRET &&
-        PORTONE_API_SECRET !== 'your_portone_v2_api_secret_here'
-    ) {
+    if (Number(amount) > 0) {
+        if (!paymentId || !PORTONE_API_SECRET) throw Error('결제 취소 설정을 확인해 주세요.');
         const cancelRes = await fetch(`https://api.portone.io/payments/${encodeURIComponent(paymentId)}/cancel`, {
             method: 'POST',
             signal: AbortSignal.timeout(8000),
@@ -1195,13 +1213,12 @@ app.post('/api/admin/refund-locks/:userId/:bookId/reconcile', authenticateAdmin,
         const lock = db.prepare('SELECT 1 FROM refund_locks WHERE user_id = ? AND book_id = ?').get(userId, bookId);
         if (!lock) return res.status(404).json({ error: '환불 대기 상태를 찾을 수 없습니다.' });
         const payment = db.prepare(`
-            SELECT p.* FROM payments p
-            WHERE p.user_id = ? AND p.book_id = ?
-            ORDER BY p.created_at DESC LIMIT 1
+            SELECT p.* FROM payments p JOIN user_books ub ON ub.payment_id = p.payment_id
+            WHERE ub.user_id = ? AND ub.book_id = ?
         `).get(userId, bookId);
         const entitlement = db.prepare('SELECT payment_id FROM user_books WHERE user_id = ? AND book_id = ?').get(userId, bookId);
         const localOnlyPaymentId = payment?.payment_id || entitlement?.payment_id || '';
-        if (localOnlyPaymentId.startsWith('free_') || localOnlyPaymentId.startsWith('manual_grant_')) {
+        if (payment?.amount === 0 || (!payment && localOnlyPaymentId.startsWith('manual_grant_'))) {
             db.prepare('DELETE FROM refund_locks WHERE user_id = ? AND book_id = ?').run(userId, bookId);
             return res.json({ success: true, paymentStatus: 'LOCAL_ONLY' });
         }
@@ -1322,20 +1339,20 @@ app.post('/api/admin/books', authenticateAdmin, limitConcurrentBookUploads, (req
         const { id, title, author, publisher, price, original_price, desc } = req.body;
         const bookId = id || `book_${Date.now()}`;
 
-        if (typeof bookId !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(bookId) || !title || !author) {
+        if (typeof bookId !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(bookId) || !title || !author || !validPrice(price)) {
             console.warn(`[book-upload:${uploadId}] rejected`, JSON.stringify({
                 stage: 'request-validation', hasId: !!bookId, hasTitle: !!title, hasAuthor: !!author
             }));
             cleanupUploadStage(req);
             cleanupEmptyBookDirectory(bookId);
-            return res.status(400).json({ error: '도서 식별자, 제목, 저자는 필수 항목입니다.', requestId: uploadId });
+            return res.status(400).json({ error: '도서 식별자, 제목, 저자와 판매가(0 이상의 정수)를 확인해 주세요.', requestId: uploadId });
         }
 
         const files = req.files || {};
         const epubFileObj = files['epub_file'] ? files['epub_file'][0] : null;
         const previewFileObj = files['preview_epub_file'] ? files['preview_epub_file'][0] : null;
 
-        if (!epubFileObj && !req.body.epub_url) {
+        if (!epubFileObj) {
             console.warn(`[book-upload:${uploadId}] rejected`, JSON.stringify({
                 stage: 'request-validation', bookId, reason: 'missing-original-epub'
             }));
@@ -1530,8 +1547,8 @@ app.put('/api/admin/books/:id', authenticateAdmin, (req, res) => {
     const { title, author, publisher, price, original_price, desc } = req.body;
     const bookId = req.params.id;
 
-    if (!title || !author) {
-        return res.status(400).json({ error: '도서 제목과 저자는 필수 입력 항목입니다.' });
+    if (!title || !author || !validPrice(price)) {
+        return res.status(400).json({ error: '제목, 저자와 판매가(0 이상의 정수)를 확인해 주세요.' });
     }
 
     try {
@@ -1746,6 +1763,11 @@ app.get('/api/admin/stats', authenticateAdmin, (req, res) => {
         res.status(500).json({ error: '통계 집계 오류' });
     }
 });
+
+if (isProduction) {
+    app.get('/admin', (req, res) => res.sendFile(path.join(buildRoot, 'admin.html')));
+    app.use(express.static(buildRoot, { redirect: false }));
+}
 
 app.use((err, req, res, next) => {
     console.error('Unhandled request error:', err.message);
